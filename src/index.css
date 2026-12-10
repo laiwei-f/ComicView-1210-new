@@ -41,6 +41,29 @@
   font-family: "Ma Shan Zheng", "STXingkai", "Xingkai SC", "FZXingKai-S04S", "KaiTi", "STKaiti", serif;
 }
 
+@keyframes cover-breathe {
+  0%,
+  100% {
+    transform: scale(1.02);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scale(1.065);
+    filter: brightness(1.07);
+  }
+}
+
+.group:hover .manga-cover-breathe {
+  animation: cover-breathe 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .group:hover .manga-cover-breathe {
+    animation: none;
+    transform: scale(1.02);
+  }
+}
+
 /* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 8px;

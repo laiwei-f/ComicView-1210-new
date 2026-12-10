@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import {
   Ban,
   BookOpen,
@@ -43,6 +43,8 @@ export const MangaCard: React.FC<MangaCardProps> = ({
   onDeleteSingle,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const rawSealId = useId();
+  const sealGradId = `sealGrad_${rawSealId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const showCoverImg = Boolean(item.coverUrl) && !imgFailed;
 
   const isCompleted = item.isCompleted;
@@ -94,17 +96,19 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               alt={item.title}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className={`h-full w-full object-cover ${isCompleted ? 'brightness-75' : ''}`}
+              className={`manga-cover-breathe h-full w-full object-cover transition-transform duration-300 ${
+                isCompleted ? 'brightness-90' : ''
+              }`}
             />
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center p-1.5 text-center">
+            <div className="manga-cover-breathe flex h-full w-full flex-col items-center justify-center p-1.5 text-center transition-transform duration-300">
               <span className="font-mono-tabular text-[10px] text-white/75">{item.code}</span>
               <span className="mt-1 line-clamp-2 text-[10px] font-semibold text-white/90">{item.author}</span>
             </div>
           )}
           {isCompleted && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
-              <span className="font-calligraphy -rotate-12 rounded border border-rose-400/80 bg-black/45 px-1.5 py-0.5 text-base leading-none tracking-widest text-[#FAF5EB] shadow-md">
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15">
+              <span className="font-calligraphy -rotate-12 rounded-md border border-rose-300/90 bg-gradient-to-br from-rose-500/85 to-rose-600/90 px-1.5 py-0.5 text-sm leading-none tracking-widest text-[#FFFDF8] shadow-md">
                 已阅
               </span>
             </div>
@@ -300,20 +304,27 @@ export const MangaCard: React.FC<MangaCardProps> = ({
         className="relative aspect-[3/4] w-full overflow-hidden"
         style={{ background: item.coverGradient }}
       >
-        {showCoverImg && (
+        {showCoverImg ? (
           <img
             src={item.coverUrl}
             alt={item.title}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-              isCompleted ? 'opacity-85' : ''
+            className={`manga-cover-breathe h-full w-full object-cover transition-transform duration-300 ${
+              isCompleted ? 'opacity-90' : ''
             }`}
           />
+        ) : (
+          <div className="manga-cover-breathe absolute inset-0 flex flex-col items-center justify-center px-5 text-center transition-transform duration-300">
+            <h3 className="line-clamp-3 text-[15px] font-bold leading-snug text-white drop-shadow-sm">
+              {item.title}
+            </h3>
+            <p className="mt-2.5 text-xs font-medium text-slate-300/90">{item.author}</p>
+          </div>
         )}
 
         <div
-          className={`absolute inset-0 ${
+          className={`pointer-events-none absolute inset-0 ${
             showCoverImg
               ? 'bg-gradient-to-t from-black/85 via-black/15 to-black/65'
               : 'bg-gradient-to-t from-black/50 via-transparent to-black/25'
@@ -321,7 +332,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
         />
 
         {/* Top Bar Inside Cover */}
-        <div className="absolute inset-x-2.5 top-2.5 flex items-center justify-between gap-2">
+        <div className="absolute inset-x-2.5 top-2.5 z-10 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             {selectionMode && (
               <span
@@ -356,23 +367,57 @@ export const MangaCard: React.FC<MangaCardProps> = ({
           </div>
         </div>
 
-        {/* Center Typography when no cover image */}
-        {!showCoverImg && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
-            <h3 className="line-clamp-3 text-[15px] font-bold leading-snug text-white drop-shadow-sm">
-              {item.title}
-            </h3>
-            <p className="mt-2.5 text-xs font-medium text-slate-300/90">{item.author}</p>
-          </div>
-        )}
-
-        {/* Calligraphic "已阅" Seal Overlay for Completed Manga */}
+        {/* Lively Calligraphic "已阅" Seal Overlay for Completed Manga */}
         {isCompleted && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
-            <div className="-rotate-12 select-none rounded-lg border-2 border-rose-500/85 bg-black/45 px-4 py-1.5 shadow-[0_6px_24px_rgba(0,0,0,0.55)] backdrop-blur-[1px]">
+          <div
+            className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/15 transition-all duration-250 ${
+              !selectionMode ? 'group-hover:opacity-25' : ''
+            }`}
+          >
+            <div className="relative -rotate-12 select-none transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-6">
+              {/* Decorative lively sparkle accents */}
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 180 96"
+                className="h-24 w-44 drop-shadow-[0_6px_18px_rgba(225,29,72,0.45)]"
+              >
+                <defs>
+                  <linearGradient id={sealGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#FF6B81" stopOpacity="0.92" />
+                    <stop offset="100%" stopColor="#E11D48" stopOpacity="0.95" />
+                  </linearGradient>
+                </defs>
+                {/* Outer playful double-ring stamp frame */}
+                <rect
+                  x="16"
+                  y="14"
+                  width="148"
+                  height="68"
+                  rx="18"
+                  fill={`url(#${sealGradId})`}
+                  stroke="#FFF6E9"
+                  strokeWidth="2.5"
+                />
+                <rect
+                  x="22"
+                  y="20"
+                  width="136"
+                  height="56"
+                  rx="13"
+                  fill="none"
+                  stroke="#FFE4E8"
+                  strokeWidth="1.2"
+                  strokeDasharray="5 3"
+                  opacity="0.85"
+                />
+                {/* Cute corner four-point sparkles */}
+                <path d="M12 22 L14 16 L16 22 L22 24 L16 26 L14 32 L12 26 L6 24 Z" fill="#FDE047" />
+                <path d="M164 68 L165.5 63 L167 68 L172 69.5 L167 71 L165.5 76 L164 71 L159 69.5 Z" fill="#FDE047" />
+                <circle cx="156" cy="24" r="2.5" fill="#FFF6E9" opacity="0.9" />
+              </svg>
               <span
-                className="font-calligraphy block text-[42px] leading-none tracking-[0.18em] text-[#FBF7EE]"
-                style={{ textShadow: '0 2px 10px rgba(0,0,0,0.85), 0 0 2px rgba(225,29,72,0.5)' }}
+                className="font-calligraphy absolute inset-0 flex items-center justify-center text-[40px] leading-none tracking-[0.2em] text-[#FFFDF7]"
+                style={{ textShadow: '0 2px 6px rgba(136,19,55,0.7)' }}
               >
                 已阅
               </span>
@@ -382,7 +427,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
 
         {/* Hover Quick Action Overlay */}
         {!selectionMode && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-200 px-3">
             <div className="inline-flex items-center gap-2 rounded-lg bg-[#5B46F6] px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
               <BookOpen className="h-3.5 w-3.5" />
               {isCompleted
