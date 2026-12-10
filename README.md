@@ -1,4 +1,7 @@
 # MangaFilterPro — 本地漫画阅读器 & 多标签筛选
+<img width="3840" height="2018" alt="image" src="https://github.com/user-attachments/assets/2dce7c96-8afe-48ff-8ec1-ff436b9557c8" />
+<img width="3824" height="2015" alt="image" src="https://github.com/user-attachments/assets/ebdcba95-3170-4d07-870f-caa1319b7bb5" />
+
 
 支持 **Web 浏览器** 与 **Tauri v2 桌面端（Windows 免安装绿色 EXE）** 的本地漫画管理与阅读器。
 
