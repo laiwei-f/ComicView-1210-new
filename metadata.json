@@ -1,0 +1,6 @@
+{
+  "name": "MangaFilterPro",
+  "description": "本地漫画阅读器 & 多标签组合筛选画廊，支持本地文件夹与 ZIP/CBZ 压缩包读取，并支持 Tauri 桌面版云端打包。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

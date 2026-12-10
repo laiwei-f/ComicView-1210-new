@@ -1,0 +1,528 @@
+import JSZip from 'jszip';
+import { MangaItem, MangaPageDescriptor } from '../types/manga';
+
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
+const ARCHIVE_EXTENSIONS = new Set(['zip', 'cbz']);
+
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+export function compareNatural(a: string, b: string): number {
+  return naturalCollator.compare(a, b);
+}
+
+export function isTauriEnv(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function getExtension(filename: string): string {
+  const idx = filename.lastIndexOf('.');
+  if (idx <= 0) return '';
+  return filename.slice(idx + 1).toLowerCase();
+}
+
+export function isImageFileName(name: string): boolean {
+  const base = name.split('/').pop() || name;
+  if (base.startsWith('.') || name.includes('__MACOSX')) return false;
+  return IMAGE_EXTENSIONS.has(getExtension(base));
+}
+
+export function isArchiveFileName(name: string): boolean {
+  const base = name.split('/').pop() || name;
+  if (base.startsWith('.')) return false;
+  return ARCHIVE_EXTENSIONS.has(getExtension(base));
+}
+
+const COVER_GRADIENTS = [
+  'linear-gradient(155deg, #4b1d2f 0%, #240f19 55%, #120c14 100%)',
+  'linear-gradient(155deg, #4a1c6b 0%, #22103b 55%, #110c1c 100%)',
+  'linear-gradient(155deg, #5d291b 0%, #2b140e 55%, #120c0c 100%)',
+  'linear-gradient(155deg, #752d14 0%, #37160b 55%, #140d0b 100%)',
+  'linear-gradient(155deg, #164962 0%, #0d2536 55%, #0b111a 100%)',
+  'linear-gradient(155deg, #1c4c40 0%, #0f2924 55%, #0b1313 100%)',
+  'linear-gradient(155deg, #2d386b 0%, #161d38 55%, #0c0f19 100%)',
+];
+
+function hashCode(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const num = (h >>> 0) % 900000 + 100000;
+  return `#${num}`;
+}
+
+function pickGradient(seed: string): string {
+  let sum = 0;
+  for (let i = 0; i < seed.length; i++) {
+    sum += seed.charCodeAt(i);
+  }
+  return COVER_GRADIENTS[sum % COVER_GRADIENTS.length];
+}
+
+export function parseMangaMetadataFromName(rawName: string, sourceType: 'folder' | 'archive') {
+  const cleanName = rawName.replace(/\.(zip|cbz)$/i, '').trim();
+
+  // Extract bracketed author/circle e.g. [Author] Title
+  let author = '本地画师';
+  let title = cleanName;
+  const bracketMatch = cleanName.match(/^(\([^)]+\)\s*)?\[([^\]]+)\]\s*(.+)$/);
+  if (bracketMatch) {
+    author = bracketMatch[2].trim();
+    title = bracketMatch[3].trim();
+  }
+
+  let language = 'CHINESE';
+  if (/english|eng|\[en\]/i.test(cleanName)) language = 'ENGLISH';
+  else if (/japanese|raw|jp|\[jp\]|日本語/i.test(cleanName)) language = 'JAPANESE';
+  else if (/中文|汉化|翻译|中国|简|繁|chs|cht/i.test(cleanName)) language = 'CHINESE';
+
+  const inferredTags: string[] = [sourceType === 'archive' ? '压缩包漫画' : '本地文件夹'];
+  const keywordTags: Array<[RegExp, string]> = [
+    [/单行本|合集|tankobon/i, '单行本'],
+    [/短篇|oneshot/i, '短篇集'],
+    [/全彩|color/i, '全彩'],
+    [/校园|学园|school/i, '校园日常'],
+    [/纯爱|恋爱|告白/i, '纯爱甜宠'],
+    [/科幻|机甲|赛博|sci-fi/i, '科幻机甲'],
+    [/奇幻|魔法|异世界/i, '奇幻冒险'],
+    [/悬疑|推理|侦探/i, '悬疑推理'],
+    [/治愈|日常|温泉|旅行/i, '治愈系'],
+    [/DL版|数字版/i, '高清重置'],
+  ];
+
+  for (const [regex, tag] of keywordTags) {
+    if (regex.test(cleanName) && !inferredTags.includes(tag)) {
+      inferredTags.push(tag);
+    }
+  }
+
+  return { title, author, language, tags: inferredTags };
+}
+
+function guessMimeType(name: string): string {
+  const ext = getExtension(name);
+  switch (ext) {
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'avif':
+      return 'image/avif';
+    case 'bmp':
+      return 'image/bmp';
+    default:
+      return 'image/jpeg';
+  }
+}
+
+export async function createMangaFromArchiveFile(file: File, relativePath?: string): Promise<MangaItem | null> {
+  try {
+    const zip = await JSZip.loadAsync(file);
+    const imageEntries = Object.keys(zip.files)
+      .filter((path) => !zip.files[path].dir && isImageFileName(path))
+      .sort(compareNatural);
+
+    if (imageEntries.length === 0) return null;
+
+    const fullPath = relativePath || file.name;
+    const parsed = parseMangaMetadataFromName(file.name, 'archive');
+    const urlCache = new Map<string, string>();
+
+    const loadEntryUrl = async (entryName: string): Promise<string> => {
+      const existing = urlCache.get(entryName);
+      if (existing) return existing;
+      const blob = await zip.files[entryName].async('blob');
+      const typedBlob = blob.type ? blob : new Blob([blob], { type: guessMimeType(entryName) });
+      const url = URL.createObjectURL(typedBlob);
+      urlCache.set(entryName, url);
+      return url;
+    };
+
+    const coverUrl = await loadEntryUrl(imageEntries[0]);
+
+    return {
+      id: `local_archive_${fullPath}_${file.size}`,
+      code: hashCode(fullPath + file.size),
+      title: parsed.title,
+      author: parsed.author,
+      language: parsed.language,
+      pageCount: imageEntries.length,
+      rating: 4.85,
+      likes: 1200 + (imageEntries.length * 37) % 8500,
+      tags: parsed.tags,
+      addedAt: file.lastModified || Date.now(),
+      lastReadPage: 0,
+      isFavorite: false,
+      sourceType: 'archive',
+      sourcePath: fullPath,
+      coverGradient: pickGradient(fullPath),
+      coverUrl,
+      loadCoverUrl: async () => loadEntryUrl(imageEntries[0]),
+      loadPages: async (): Promise<MangaPageDescriptor[]> =>
+        imageEntries.map((entryName, idx) => ({
+          index: idx,
+          name: entryName.split('/').pop() || entryName,
+          loadUrl: () => loadEntryUrl(entryName),
+        })),
+    };
+  } catch (err) {
+    console.error('Failed to parse archive:', file.name, err);
+    return null;
+  }
+}
+
+export function createMangaFromImageFiles(
+  folderName: string,
+  folderPath: string,
+  files: Array<{ name: string; getFile: () => Promise<File> }>
+): MangaItem | null {
+  const sorted = [...files].sort((a, b) => compareNatural(a.name, b.name));
+  if (sorted.length === 0) return null;
+
+  const parsed = parseMangaMetadataFromName(folderName, 'folder');
+  const urlCache = new Map<number, string>();
+
+  const loadByIndex = async (idx: number): Promise<string> => {
+    const cached = urlCache.get(idx);
+    if (cached) return cached;
+    const f = await sorted[idx].getFile();
+    const url = URL.createObjectURL(f);
+    urlCache.set(idx, url);
+    return url;
+  };
+
+  return {
+    id: `local_folder_${folderPath}_${sorted.length}`,
+    code: hashCode(folderPath),
+    title: parsed.title,
+    author: parsed.author,
+    language: parsed.language,
+    pageCount: sorted.length,
+    rating: 4.88,
+    likes: 1500 + (sorted.length * 53) % 9500,
+    tags: parsed.tags,
+    addedAt: Date.now(),
+    lastReadPage: 0,
+    isFavorite: false,
+    sourceType: 'folder',
+    sourcePath: folderPath,
+    coverGradient: pickGradient(folderPath),
+    loadCoverUrl: async () => loadByIndex(0),
+    loadPages: async (): Promise<MangaPageDescriptor[]> =>
+      sorted.map((item, idx) => ({
+        index: idx,
+        name: item.name,
+        loadUrl: () => loadByIndex(idx),
+      })),
+  };
+}
+
+// Browser File System Access API recursive scanner
+export async function scanDirectoryHandle(dirHandle: FileSystemDirectoryHandle): Promise<MangaItem[]> {
+  const discovered: MangaItem[] = [];
+
+  async function walk(handle: FileSystemDirectoryHandle, currentPath: string) {
+    const directImages: Array<{ name: string; getFile: () => Promise<File> }> = [];
+    const subDirs: Array<{ name: string; handle: FileSystemDirectoryHandle }> = [];
+    const archives: Array<{ name: string; handle: FileSystemFileHandle }> = [];
+
+    for await (const entry of handle.values()) {
+      if (entry.kind === 'file') {
+        if (isImageFileName(entry.name)) {
+          directImages.push({
+            name: entry.name,
+            getFile: () => (entry as FileSystemFileHandle).getFile(),
+          });
+        } else if (isArchiveFileName(entry.name)) {
+          archives.push({ name: entry.name, handle: entry as FileSystemFileHandle });
+        }
+      } else if (entry.kind === 'directory' && !entry.name.startsWith('.') && entry.name !== '__MACOSX') {
+        subDirs.push({ name: entry.name, handle: entry as FileSystemDirectoryHandle });
+      }
+    }
+
+    if (directImages.length > 0) {
+      const item = createMangaFromImageFiles(handle.name, currentPath, directImages);
+      if (item) {
+        if (item.loadCoverUrl) {
+          item.coverUrl = await item.loadCoverUrl();
+        }
+        discovered.push(item);
+      }
+    }
+
+    for (const arch of archives) {
+      const file = await arch.handle.getFile();
+      const archItem = await createMangaFromArchiveFile(file, `${currentPath}/${arch.name}`);
+      if (archItem) discovered.push(archItem);
+    }
+
+    for (const sub of subDirs.sort((a, b) => compareNatural(a.name, b.name))) {
+      await walk(sub.handle, `${currentPath}/${sub.name}`);
+    }
+  }
+
+  await walk(dirHandle, dirHandle.name);
+  return discovered;
+}
+
+// Fallback <input webkitdirectory> or <input multiple> FileList scanner
+export async function scanBrowserFileList(fileList: FileList): Promise<MangaItem[]> {
+  const items: MangaItem[] = [];
+  const folderBuckets = new Map<string, Array<{ name: string; getFile: () => Promise<File> }>>();
+
+  for (let i = 0; i < fileList.length; i++) {
+    const file = fileList[i];
+    const rel = file.webkitRelativePath || file.name;
+
+    if (isArchiveFileName(file.name)) {
+      const archItem = await createMangaFromArchiveFile(file, rel);
+      if (archItem) items.push(archItem);
+      continue;
+    }
+
+    if (isImageFileName(file.name)) {
+      const parts = rel.split('/');
+      const folderPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '本地导入漫画';
+      const bucket = folderBuckets.get(folderPath) || [];
+      bucket.push({ name: file.name, getFile: async () => file });
+      folderBuckets.set(folderPath, bucket);
+    }
+  }
+
+  for (const [folderPath, files] of folderBuckets.entries()) {
+    const folderName = folderPath.split('/').pop() || folderPath;
+    const item = createMangaFromImageFiles(folderName, folderPath, files);
+    if (item) {
+      if (item.loadCoverUrl) {
+        item.coverUrl = await item.loadCoverUrl();
+      }
+      items.push(item);
+    }
+  }
+
+  return items;
+}
+
+// Drag & Drop DataTransfer scanner (supports nested folders & zip/cbz files)
+export async function scanDroppedItems(dataTransfer: DataTransfer): Promise<MangaItem[]> {
+  const discovered: MangaItem[] = [];
+  const entries: FileSystemEntry[] = [];
+
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (let i = 0; i < dataTransfer.items.length; i++) {
+      const item = dataTransfer.items[i];
+      const entry = item.webkitGetAsEntry?.();
+      if (entry) entries.push(entry);
+    }
+  }
+
+  if (entries.length === 0 && dataTransfer.files.length > 0) {
+    return scanBrowserFileList(dataTransfer.files);
+  }
+
+  async function readEntryFile(fileEntry: FileSystemFileEntry): Promise<File> {
+    return new Promise((resolve, reject) => fileEntry.file(resolve, reject));
+  }
+
+  async function readAllDirEntries(dirEntry: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+    const reader = dirEntry.createReader();
+    const all: FileSystemEntry[] = [];
+    const readBatch = (): Promise<FileSystemEntry[]> =>
+      new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    while (true) {
+      const batch = await readBatch();
+      if (batch.length === 0) break;
+      all.push(...batch);
+    }
+    return all;
+  }
+
+  async function traverse(entry: FileSystemEntry, currentPath: string) {
+    if (entry.isFile) {
+      const file = await readEntryFile(entry as FileSystemFileEntry);
+      if (isArchiveFileName(file.name)) {
+        const archItem = await createMangaFromArchiveFile(file, currentPath);
+        if (archItem) discovered.push(archItem);
+      }
+      return;
+    }
+
+    if (entry.isDirectory) {
+      if (entry.name.startsWith('.') || entry.name === '__MACOSX') return;
+      const children = await readAllDirEntries(entry as FileSystemDirectoryEntry);
+      const directImages: Array<{ name: string; getFile: () => Promise<File> }> = [];
+      const childDirs: FileSystemEntry[] = [];
+
+      for (const child of children) {
+        if (child.isFile) {
+          if (isImageFileName(child.name)) {
+            directImages.push({
+              name: child.name,
+              getFile: () => readEntryFile(child as FileSystemFileEntry),
+            });
+          } else if (isArchiveFileName(child.name)) {
+            const file = await readEntryFile(child as FileSystemFileEntry);
+            const archItem = await createMangaFromArchiveFile(file, `${currentPath}/${child.name}`);
+            if (archItem) discovered.push(archItem);
+          }
+        } else if (child.isDirectory) {
+          childDirs.push(child);
+        }
+      }
+
+      if (directImages.length > 0) {
+        const folderItem = createMangaFromImageFiles(entry.name, currentPath, directImages);
+        if (folderItem) {
+          if (folderItem.loadCoverUrl) {
+            folderItem.coverUrl = await folderItem.loadCoverUrl();
+          }
+          discovered.push(folderItem);
+        }
+      }
+
+      for (const dir of childDirs) {
+        await traverse(dir, `${currentPath}/${dir.name}`);
+      }
+    }
+  }
+
+  // Also collect loose dropped image files into a single folder item if user dropped multiple images directly
+  const looseImages: Array<{ name: string; getFile: () => Promise<File> }> = [];
+  for (const entry of entries) {
+    if (entry.isFile && isImageFileName(entry.name)) {
+      const f = await readEntryFile(entry as FileSystemFileEntry);
+      looseImages.push({ name: f.name, getFile: async () => f });
+    } else {
+      await traverse(entry, entry.name);
+    }
+  }
+
+  if (looseImages.length > 0) {
+    const looseItem = createMangaFromImageFiles('拖放导入图片集', `dropped_${Date.now()}`, looseImages);
+    if (looseItem) {
+      if (looseItem.loadCoverUrl) looseItem.coverUrl = await looseItem.loadCoverUrl();
+      discovered.push(looseItem);
+    }
+  }
+
+  return discovered;
+}
+
+// Tauri Native Scanner Interfaces
+interface TauriDiscoveredEntry {
+  id: string;
+  titleRaw: string;
+  sourceType: 'folder' | 'archive';
+  sourcePath: string;
+  pageEntries: string[];
+  modifiedMs: number;
+}
+
+async function loadTauriPageBlobUrl(
+  sourceType: 'folder' | 'archive',
+  basePath: string,
+  entryPath: string,
+  cache: Map<string, string>
+): Promise<string> {
+  const key = `${basePath}::${entryPath}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+
+  const { invoke } = await import('@tauri-apps/api/core');
+  const rawBytes = await invoke<ArrayBuffer>('read_manga_page', {
+    sourceType,
+    basePath,
+    entryPath,
+  });
+
+  const blob = new Blob([rawBytes], { type: guessMimeType(entryPath) });
+  const url = URL.createObjectURL(blob);
+  cache.set(key, url);
+  return url;
+}
+
+export async function scanTauriPaths(paths: string[]): Promise<MangaItem[]> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const discovered: MangaItem[] = [];
+  const urlCache = new Map<string, string>();
+
+  for (const targetPath of paths) {
+    try {
+      const entries = await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: targetPath });
+      for (const entry of entries) {
+        const sortedPages = [...entry.pageEntries].sort(compareNatural);
+        if (sortedPages.length === 0) continue;
+
+        const parsed = parseMangaMetadataFromName(entry.titleRaw, entry.sourceType);
+        const coverUrl = await loadTauriPageBlobUrl(
+          entry.sourceType,
+          entry.sourcePath,
+          sortedPages[0],
+          urlCache
+        );
+
+        discovered.push({
+          id: `tauri_${entry.id}`,
+          code: hashCode(entry.sourcePath),
+          title: parsed.title,
+          author: parsed.author,
+          language: parsed.language,
+          pageCount: sortedPages.length,
+          rating: 4.88,
+          likes: 1400 + (sortedPages.length * 41) % 9000,
+          tags: parsed.tags,
+          addedAt: entry.modifiedMs || Date.now(),
+          lastReadPage: 0,
+          isFavorite: false,
+          sourceType: entry.sourceType,
+          sourcePath: entry.sourcePath,
+          coverGradient: pickGradient(entry.sourcePath),
+          coverUrl,
+          loadCoverUrl: async () =>
+            loadTauriPageBlobUrl(entry.sourceType, entry.sourcePath, sortedPages[0], urlCache),
+          loadPages: async (): Promise<MangaPageDescriptor[]> =>
+            sortedPages.map((pageEntry, idx) => ({
+              index: idx,
+              name: pageEntry.split(/[\\/]/).pop() || pageEntry,
+              loadUrl: () => loadTauriPageBlobUrl(entry.sourceType, entry.sourcePath, pageEntry, urlCache),
+            })),
+        });
+      }
+    } catch (err) {
+      console.error('Tauri scan failed for path:', targetPath, err);
+    }
+  }
+
+  return discovered;
+}
+
+export async function pickTauriFolderAndScan(): Promise<{ paths: string[]; items: MangaItem[] }> {
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({
+    directory: true,
+    multiple: true,
+    title: '选择本地漫画文件夹',
+  });
+  if (!selected) return { paths: [], items: [] };
+  const paths = Array.isArray(selected) ? selected : [selected];
+  const items = await scanTauriPaths(paths);
+  return { paths, items };
+}
+
+export async function pickTauriArchivesAndScan(): Promise<{ paths: string[]; items: MangaItem[] }> {
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title: '选择漫画压缩包 (ZIP / CBZ)',
+    filters: [{ name: '漫画压缩包', extensions: ['zip', 'cbz'] }],
+  });
+  if (!selected) return { paths: [], items: [] };
+  const paths = Array.isArray(selected) ? selected : [selected];
+  const items = await scanTauriPaths(paths);
+  return { paths, items };
+}
