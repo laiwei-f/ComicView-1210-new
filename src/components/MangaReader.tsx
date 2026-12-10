@@ -1419,7 +1419,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                       }
                       className={
                         isVisible
-                          ? 'block shrink-0 shadow-2xl select-none'
+                          ? `block shrink-0 select-none ${spreadIndices.length > 1 ? '' : 'shadow-2xl'}`
                           : 'block shrink-0 select-none'
                       }
                     />
