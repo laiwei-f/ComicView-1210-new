@@ -19,18 +19,32 @@ export type TagFilterState = 'include' | 'exclude';
 export type ReadingMode = 'single' | 'double' | 'webtoon';
 export type ReadingDirection = 'rtl' | 'ltr';
 export type FitMode = 'contain' | 'height' | 'width' | 'original';
-export type ReaderBg = 'pitch' | 'slate' | 'indigo' | 'paper' | 'sage';
 
-export type AppBackgroundTheme = 'midnight' | 'obsidian' | 'nebula' | 'forest' | 'graphite';
+export type AppBackgroundTheme = 'dark' | 'paper' | 'mist';
+export type ReaderBg = AppBackgroundTheme;
 
 export interface AppThemeConfig {
   id: AppBackgroundTheme;
   name: string;
+  isLight: boolean;
   canvasBg: string;
   surfaceBg: string;
   elevatedBg: string;
+  inputBg: string;
   borderColor: string;
-  previewHex: string;
+  dividerColor: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  cardBg: string;
+  chipBg: string;
+  chipBorder: string;
+}
+
+export interface GalleryLibrary {
+  id: string;
+  name: string;
+  createdAt: number;
 }
 
 export interface ReaderSettings {
@@ -50,6 +64,7 @@ export interface MangaPageDescriptor {
 
 export interface MangaItem {
   id: string;
+  libraryId: string;
   code: string;
   title: string;
   author: string;
@@ -75,6 +90,7 @@ export interface MangaItem {
 
 export interface StoredMangaRecord {
   id: string;
+  libraryId: string;
   code: string;
   title: string;
   author: string;
@@ -95,6 +111,7 @@ export interface StoredMangaRecord {
 }
 
 export interface MangaUserOverride {
+  libraryId?: string;
   title?: string;
   author?: string;
   language?: string;

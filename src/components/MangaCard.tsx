@@ -65,16 +65,19 @@ export const MangaCard: React.FC<MangaCardProps> = ({
     return (
       <div
         onClick={handleCardClick}
-        className={`group flex items-center gap-4 rounded-xl border p-3 transition-colors cursor-pointer ${
+        style={
           isSelected
-            ? 'border-[#5B46F6] bg-[#5B46F6]/15'
-            : 'border-white/10 bg-black/25 hover:border-[#5B46F6]/60 hover:bg-black/40'
+            ? undefined
+            : { backgroundColor: 'var(--app-card)', borderColor: 'var(--app-border)' }
+        }
+        className={`group flex items-center gap-4 rounded-xl border p-3 transition-colors cursor-pointer ${
+          isSelected ? 'border-[#5B46F6] bg-[#5B46F6]/15' : 'hover:border-[#5B46F6]/70'
         }`}
       >
         {selectionMode && (
           <div
             className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
-              isSelected ? 'border-[#5B46F6] bg-[#5B46F6] text-white' : 'border-slate-500 bg-black/30'
+              isSelected ? 'border-[#5B46F6] bg-[#5B46F6] text-white' : 'border-slate-500 bg-black/15'
             }`}
           >
             {isSelected && <Check className="h-3.5 w-3.5" />}
@@ -82,7 +85,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
         )}
 
         <div
-          className="relative h-24 w-18 shrink-0 overflow-hidden rounded-lg border border-white/10"
+          className="relative h-24 w-18 shrink-0 overflow-hidden rounded-lg border border-black/15"
           style={{ background: item.coverGradient }}
         >
           {showCoverImg ? (
@@ -91,12 +94,19 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               alt={item.title}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="h-full w-full object-cover"
+              className={`h-full w-full object-cover ${isCompleted ? 'brightness-75' : ''}`}
             />
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center p-1.5 text-center">
-              <span className="font-mono-tabular text-[10px] text-white/70">{item.code}</span>
+              <span className="font-mono-tabular text-[10px] text-white/75">{item.code}</span>
               <span className="mt-1 line-clamp-2 text-[10px] font-semibold text-white/90">{item.author}</span>
+            </div>
+          )}
+          {isCompleted && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+              <span className="font-calligraphy -rotate-12 rounded border border-rose-400/80 bg-black/45 px-1.5 py-0.5 text-base leading-none tracking-widest text-[#FAF5EB] shadow-md">
+                已阅
+              </span>
             </div>
           )}
           {progressPct > 0 && (
@@ -110,28 +120,30 @@ export const MangaCard: React.FC<MangaCardProps> = ({
         </div>
 
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="font-mono-tabular text-slate-300">{item.code}</span>
+          <div style={{ color: 'var(--app-text-muted)' }} className="flex flex-wrap items-center gap-2 text-xs">
+            <span style={{ color: 'var(--app-text-secondary)' }} className="font-mono-tabular">
+              {item.code}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-tabular">{item.pageCount}P</span>
             <span aria-hidden="true">·</span>
             <span>{item.language}</span>
             {isCompleted ? (
-              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+              <span className="inline-flex items-center gap-1 text-emerald-500 font-medium">
                 <CheckCircle2 className="h-3 w-3" />
                 已看完
               </span>
             ) : isInProgress ? (
-              <span className="font-mono-tabular text-indigo-300 font-medium">
+              <span className="font-mono-tabular text-[#5B46F6] font-medium">
                 在读 P{item.lastReadPage + 1}/{item.pageCount}
               </span>
             ) : (
-              <span className="text-slate-500">未读</span>
+              <span>未读</span>
             )}
             {item.sourceType !== 'demo' && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-indigo-300">
+                <span className="inline-flex items-center gap-1 text-[#5B46F6]">
                   {item.sourceType === 'archive' ? <FileArchive className="h-3 w-3" /> : <FolderOpen className="h-3 w-3" />}
                   {item.sourceType === 'archive' ? '压缩包' : '文件夹'}
                 </span>
@@ -139,7 +151,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
             )}
           </div>
 
-          <h3 className="mt-1 truncate text-sm font-semibold text-slate-100 group-hover:text-white">
+          <h3 style={{ color: 'var(--app-text)' }} className="mt-1 truncate text-sm font-semibold">
             {item.title}
           </h3>
 
@@ -151,7 +163,8 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 onSelectAuthor(item.author);
               }}
               title={`按作者「${item.author}」筛选`}
-              className="text-xs text-slate-400 hover:text-indigo-300 transition-colors"
+              style={{ color: 'var(--app-text-muted)' }}
+              className="text-xs hover:text-[#5B46F6] transition-colors"
             >
               {item.author}
             </button>
@@ -161,12 +174,21 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 return (
                   <span
                     key={tag}
+                    style={
+                      state
+                        ? undefined
+                        : {
+                            backgroundColor: 'var(--app-chip)',
+                            borderColor: 'var(--app-chip-border)',
+                            color: 'var(--app-text-secondary)',
+                          }
+                    }
                     className={`inline-flex items-center rounded-md border text-[11px] transition-colors ${
                       state === 'include'
-                        ? 'border-[#5B46F6] bg-[#5B46F6]/20 text-indigo-200'
+                        ? 'border-[#5B46F6] bg-[#5B46F6]/20 text-[#5B46F6] font-medium'
                         : state === 'exclude'
-                        ? 'border-rose-500/60 bg-rose-500/15 text-rose-300 line-through'
-                        : 'border-white/10 bg-white/5 text-slate-300'
+                        ? 'border-rose-500/60 bg-rose-500/15 text-rose-500 line-through'
+                        : ''
                     }`}
                   >
                     <button
@@ -175,7 +197,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                         e.stopPropagation();
                         onToggleTag(tag, 'include');
                       }}
-                      className="px-2 py-0.5 hover:text-white whitespace-nowrap"
+                      className="px-2 py-0.5 whitespace-nowrap"
                     >
                       {tag}
                     </button>
@@ -186,7 +208,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                         e.stopPropagation();
                         onToggleTag(tag, 'exclude');
                       }}
-                      className="pr-1.5 py-0.5 text-slate-500 hover:text-rose-400"
+                      className="pr-1.5 py-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
                     >
                       <Ban className="h-2.5 w-2.5" />
                     </button>
@@ -199,8 +221,8 @@ export const MangaCard: React.FC<MangaCardProps> = ({
 
         <div className="flex shrink-0 items-center gap-3">
           <div className="text-right">
-            <div className="flex items-center justify-end gap-1 text-xs font-medium text-amber-400 font-mono-tabular">
-              <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+            <div className="flex items-center justify-end gap-1 text-xs font-medium text-amber-500 font-mono-tabular">
+              <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
               {item.rating.toFixed(2)}
             </div>
             <button
@@ -209,7 +231,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 e.stopPropagation();
                 onToggleFavorite(item.id);
               }}
-              className="mt-1 inline-flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300 font-mono-tabular"
+              className="mt-1 inline-flex items-center gap-1 text-xs text-rose-500 hover:text-rose-400 font-mono-tabular"
             >
               <Heart className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
               {item.likes.toLocaleString()}
@@ -223,7 +245,12 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               e.stopPropagation();
               onEditMetadata(item);
             }}
-            className="rounded-lg border border-white/10 bg-white/5 p-2 text-slate-400 hover:border-[#5B46F6]/60 hover:text-white transition-colors"
+            style={{
+              backgroundColor: 'var(--app-elevated)',
+              borderColor: 'var(--app-border)',
+              color: 'var(--app-text-muted)',
+            }}
+            className="rounded-lg border p-2 hover:border-[#5B46F6]/60 hover:text-[#5B46F6] transition-colors"
           >
             <Pencil className="h-4 w-4" />
           </button>
@@ -235,7 +262,12 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               e.stopPropagation();
               onDeleteSingle(item);
             }}
-            className="rounded-lg border border-white/10 bg-white/5 p-2 text-slate-400 hover:border-rose-500/60 hover:text-rose-400 transition-colors"
+            style={{
+              backgroundColor: 'var(--app-elevated)',
+              borderColor: 'var(--app-border)',
+              color: 'var(--app-text-muted)',
+            }}
+            className="rounded-lg border p-2 hover:border-rose-500/60 hover:text-rose-500 transition-colors"
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -247,12 +279,20 @@ export const MangaCard: React.FC<MangaCardProps> = ({
   return (
     <article
       onClick={handleCardClick}
+      style={
+        isSelected
+          ? undefined
+          : {
+              backgroundColor: 'var(--app-card)',
+              borderColor: isCompleted ? 'rgba(16, 185, 129, 0.45)' : 'var(--app-border)',
+            }
+      }
       className={`group flex flex-col overflow-hidden rounded-xl border transition-all duration-150 cursor-pointer ${
         isSelected
-          ? 'border-[#6E5BFF] ring-2 ring-[#5B46F6]/40 bg-[#151A2E]'
+          ? 'border-[#6E5BFF] ring-2 ring-[#5B46F6]/40 bg-[#5B46F6]/10'
           : isCompleted
-          ? 'border-emerald-500/35 bg-[#101420] hover:border-emerald-400/70'
-          : 'border-[#1E2436] bg-[#101420] hover:border-[#5B46F6]/70'
+          ? 'hover:border-emerald-500'
+          : 'hover:border-[#5B46F6]/70'
       }`}
     >
       {/* Upper Cover Area */}
@@ -323,6 +363,20 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               {item.title}
             </h3>
             <p className="mt-2.5 text-xs font-medium text-slate-300/90">{item.author}</p>
+          </div>
+        )}
+
+        {/* Calligraphic "已阅" Seal Overlay for Completed Manga */}
+        {isCompleted && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
+            <div className="-rotate-12 select-none rounded-lg border-2 border-rose-500/85 bg-black/45 px-4 py-1.5 shadow-[0_6px_24px_rgba(0,0,0,0.55)] backdrop-blur-[1px]">
+              <span
+                className="font-calligraphy block text-[42px] leading-none tracking-[0.18em] text-[#FBF7EE]"
+                style={{ textShadow: '0 2px 10px rgba(0,0,0,0.85), 0 0 2px rgba(225,29,72,0.5)' }}
+              >
+                已阅
+              </span>
+            </div>
           </div>
         )}
 
@@ -397,7 +451,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
       {/* Lower Details Section */}
       <div className="flex flex-1 flex-col justify-between p-3.5">
         <div>
-          <h4 className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-100 group-hover:text-white">
+          <h4 style={{ color: 'var(--app-text)' }} className="line-clamp-2 text-[13px] font-semibold leading-snug">
             {item.title}
           </h4>
 
@@ -409,7 +463,8 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 onSelectAuthor(item.author);
               }}
               title={`点击按作者「${item.author}」筛选`}
-              className="truncate text-slate-400 hover:text-indigo-300 transition-colors text-left"
+              style={{ color: 'var(--app-text-muted)' }}
+              className="truncate hover:text-[#5B46F6] transition-colors text-left"
             >
               {item.author}
             </button>
@@ -419,7 +474,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 e.stopPropagation();
                 onToggleFavorite(item.id);
               }}
-              className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-rose-400 hover:text-rose-300 transition-colors"
+              className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-rose-500 hover:text-rose-400 transition-colors"
               title="点击收藏/点赞"
             >
               <Heart className={`h-3 w-3 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
@@ -429,18 +484,30 @@ export const MangaCard: React.FC<MangaCardProps> = ({
         </div>
 
         {/* Interactive Tags Footer */}
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/10">
+        <div
+          style={{ borderColor: 'var(--app-divider)' }}
+          className="mt-3 flex flex-wrap items-center gap-1.5 pt-2.5 border-t"
+        >
           {item.tags.slice(0, 4).map((tag) => {
             const state = tagFilters[tag];
             return (
               <span
                 key={tag}
+                style={
+                  state
+                    ? undefined
+                    : {
+                        backgroundColor: 'var(--app-chip)',
+                        borderColor: 'var(--app-chip-border)',
+                        color: 'var(--app-text-secondary)',
+                      }
+                }
                 className={`inline-flex items-center rounded border text-[11px] transition-colors ${
                   state === 'include'
-                    ? 'border-[#5B46F6] bg-[#5B46F6]/25 text-indigo-200'
+                    ? 'border-[#5B46F6] bg-[#5B46F6]/20 text-[#5B46F6] font-medium'
                     : state === 'exclude'
-                    ? 'border-rose-500/60 bg-rose-500/15 text-rose-300 line-through'
-                    : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25'
+                    ? 'border-rose-500/60 bg-rose-500/15 text-rose-500 line-through'
+                    : ''
                 }`}
               >
                 <button
@@ -450,7 +517,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                     e.stopPropagation();
                     onToggleTag(tag, 'include');
                   }}
-                  className="px-1.5 py-0.5 hover:text-white whitespace-nowrap"
+                  className="px-1.5 py-0.5 whitespace-nowrap"
                 >
                   {tag}
                 </button>
@@ -461,7 +528,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                     e.stopPropagation();
                     onToggleTag(tag, 'exclude');
                   }}
-                  className="pr-1.5 py-0.5 text-slate-500 hover:text-rose-400"
+                  className="pr-1.5 py-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
                 >
                   <Ban className="h-2.5 w-2.5" />
                 </button>
@@ -469,7 +536,9 @@ export const MangaCard: React.FC<MangaCardProps> = ({
             );
           })}
           {item.tags.length > 4 && (
-            <span className="font-mono-tabular text-[11px] text-slate-500">+{item.tags.length - 4}</span>
+            <span style={{ color: 'var(--app-text-muted)' }} className="font-mono-tabular text-[11px]">
+              +{item.tags.length - 4}
+            </span>
           )}
         </div>
       </div>

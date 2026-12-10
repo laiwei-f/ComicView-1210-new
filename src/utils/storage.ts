@@ -1,15 +1,24 @@
-import { AppBackgroundTheme, FilterPreset, MangaUserOverride, ReaderSettings } from '../types/manga';
+import { AppBackgroundTheme, FilterPreset, GalleryLibrary, MangaUserOverride, ReaderSettings } from '../types/manga';
+
+export const DEFAULT_LIBRARY_ID = 'lib_default';
+
+export const DEFAULT_LIBRARY: GalleryLibrary = {
+  id: DEFAULT_LIBRARY_ID,
+  name: '默认画廊库',
+  createdAt: 1700000000000,
+};
 
 const KEYS = {
   OVERRIDES: 'mangafilterpro_overrides_v2',
   PRESETS: 'mangafilterpro_presets_v1',
-  READER_SETTINGS: 'mangafilterpro_reader_v2',
-  TAURI_PATHS: 'mangafilterpro_tauri_paths_v1',
+  READER_SETTINGS: 'mangafilterpro_reader_v3',
   SHOW_DEMO: 'mangafilterpro_show_demo_v1',
   DELETED_IDS: 'mangafilterpro_deleted_ids_v1',
-  APP_THEME: 'mangafilterpro_theme_v1',
+  APP_THEME: 'mangafilterpro_theme_v2',
   CARD_WIDTH: 'mangafilterpro_card_width_v1',
   NEXT_ADDED_ORDER: 'mangafilterpro_next_order_v1',
+  LIBRARIES: 'mangafilterpro_libraries_v1',
+  ACTIVE_LIBRARY_ID: 'mangafilterpro_active_library_v1',
 };
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
@@ -18,8 +27,44 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fitMode: 'contain',
   zoom: 100,
   coverOffset: true,
-  bgColor: 'pitch',
+  bgColor: 'dark',
 };
+
+export function loadLibraries(): GalleryLibrary[] {
+  try {
+    const raw = localStorage.getItem(KEYS.LIBRARIES);
+    if (!raw) return [DEFAULT_LIBRARY];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    return [DEFAULT_LIBRARY];
+  } catch {
+    return [DEFAULT_LIBRARY];
+  }
+}
+
+export function saveLibraries(libraries: GalleryLibrary[]): void {
+  try {
+    localStorage.setItem(KEYS.LIBRARIES, JSON.stringify(libraries));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadActiveLibraryId(): string {
+  try {
+    return localStorage.getItem(KEYS.ACTIVE_LIBRARY_ID) || DEFAULT_LIBRARY_ID;
+  } catch {
+    return DEFAULT_LIBRARY_ID;
+  }
+}
+
+export function saveActiveLibraryId(id: string): void {
+  try {
+    localStorage.setItem(KEYS.ACTIVE_LIBRARY_ID, id);
+  } catch {
+    // ignore
+  }
+}
 
 export function loadOverrides(): Record<string, MangaUserOverride> {
   try {
@@ -69,7 +114,12 @@ export function saveCustomPresets(presets: FilterPreset[]): void {
 export function loadReaderSettings(): ReaderSettings {
   try {
     const raw = localStorage.getItem(KEYS.READER_SETTINGS);
-    return raw ? { ...DEFAULT_READER_SETTINGS, ...JSON.parse(raw) } : DEFAULT_READER_SETTINGS;
+    if (!raw) return DEFAULT_READER_SETTINGS;
+    const parsed = JSON.parse(raw);
+    const bg = parsed.bgColor === 'dark' || parsed.bgColor === 'paper' || parsed.bgColor === 'mist'
+      ? parsed.bgColor
+      : 'dark';
+    return { ...DEFAULT_READER_SETTINGS, ...parsed, bgColor: bg };
   } catch {
     return DEFAULT_READER_SETTINGS;
   }
@@ -78,23 +128,6 @@ export function loadReaderSettings(): ReaderSettings {
 export function saveReaderSettings(settings: ReaderSettings): void {
   try {
     localStorage.setItem(KEYS.READER_SETTINGS, JSON.stringify(settings));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadTauriSavedPaths(): string[] {
-  try {
-    const raw = localStorage.getItem(KEYS.TAURI_PATHS);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveTauriSavedPaths(paths: string[]): void {
-  try {
-    localStorage.setItem(KEYS.TAURI_PATHS, JSON.stringify(Array.from(new Set(paths))));
   } catch {
     // ignore
   }
@@ -137,12 +170,12 @@ export function saveDeletedIds(ids: string[]): void {
 export function loadAppTheme(): AppBackgroundTheme {
   try {
     const raw = localStorage.getItem(KEYS.APP_THEME);
-    if (raw === 'midnight' || raw === 'obsidian' || raw === 'nebula' || raw === 'forest' || raw === 'graphite') {
+    if (raw === 'dark' || raw === 'paper' || raw === 'mist') {
       return raw;
     }
-    return 'midnight';
+    return 'dark';
   } catch {
-    return 'midnight';
+    return 'dark';
   }
 }
 

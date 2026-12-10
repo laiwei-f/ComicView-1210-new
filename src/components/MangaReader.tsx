@@ -4,18 +4,22 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Columns2,
   GalleryThumbnails,
   Maximize2,
   Minimize2,
+  Moon,
   Rows3,
   Scan,
   Settings2,
   Square,
+  Sun,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { MangaItem, MangaPageDescriptor, ReaderBg, ReaderSettings } from '../types/manga';
+import { getNextThemeId, getThemeConfig } from '../utils/themes';
 
 interface MangaReaderProps {
   item: MangaItem;
@@ -266,11 +270,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   );
 
   const bgClass: Record<ReaderBg, string> = {
-    pitch: 'bg-[#05060A]',
-    slate: 'bg-[#121623]',
-    indigo: 'bg-[#0A0E1C]',
-    paper: 'bg-[#EFE9DC]',
-    sage: 'bg-[#DCE8DC]',
+    dark: 'bg-[#07090F]',
+    paper: 'bg-[#F4EFE4]',
+    mist: 'bg-[#E3E7EE]',
   };
 
   const imgStyleClass = useMemo(() => {
@@ -288,11 +290,12 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const progressRatio = totalCount > 1 ? currentPage / (totalCount - 1) : 1;
   const progressPct = Math.round(progressRatio * 100);
   const isRtl = settings.direction === 'rtl';
+  const activeBgMeta = getThemeConfig(settings.bgColor);
 
   return (
     <div
       ref={containerRef}
-      className={`fixed inset-0 z-50 flex flex-col ${bgClass[settings.bgColor]} select-none`}
+      className={`fixed inset-0 z-50 flex flex-col ${bgClass[settings.bgColor] || bgClass.dark} select-none transition-colors duration-150`}
     >
       {/* Top Reader Bar */}
       <header
@@ -423,6 +426,27 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             页面目录
           </button>
 
+          {/* Single-click cycle reader background (暗夜黑 -> 暖纸白 -> 柔雾灰) */}
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                bgColor: getNextThemeId(settings.bgColor),
+              })
+            }
+            title={`当前背景：${activeBgMeta.name}（点击切换）`}
+            className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
+          >
+            {settings.bgColor === 'dark' ? (
+              <Moon className="h-4 w-4" />
+            ) : settings.bgColor === 'paper' ? (
+              <Sun className="h-4 w-4 text-amber-300" />
+            ) : (
+              <Cloud className="h-4 w-4 text-slate-300" />
+            )}
+          </button>
+
           <div className="relative">
             <button
               type="button"
@@ -483,11 +507,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                   <div className="mt-1.5 grid grid-cols-3 gap-1">
                     {(
                       [
-                        ['pitch', '纯黑'],
-                        ['slate', '深灰'],
-                        ['indigo', '靛夜'],
-                        ['paper', '暖纸'],
-                        ['sage', '护眼绿'],
+                        ['dark', '暗夜黑'],
+                        ['paper', '暖纸白'],
+                        ['mist', '柔雾灰'],
                       ] as const
                     ).map(([bg, label]) => (
                       <button

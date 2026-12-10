@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
-import { MangaItem, StoredMangaRecord } from '../types/manga';
+import { GalleryLibrary, MangaItem, StoredMangaRecord } from '../types/manga';
 import { isTauriEnv } from './localScanner';
+import { DEFAULT_LIBRARY, DEFAULT_LIBRARY_ID } from './storage';
 import { sanitizeCoverFileName } from './webpCover';
 
 const DB_NAME = 'MangaFilterProDataStore';
@@ -28,6 +29,7 @@ function openDb(): Promise<IDBDatabase> {
 export function toStoredRecord(item: MangaItem): StoredMangaRecord {
   return {
     id: item.id,
+    libraryId: item.libraryId || DEFAULT_LIBRARY_ID,
     code: item.code,
     title: item.title,
     author: item.author,
@@ -58,7 +60,11 @@ export async function ensureDataWorkspace(): Promise<void> {
   }
 }
 
-export async function persistLibraryRecords(items: MangaItem[]): Promise<void> {
+export async function persistLibraryRecords(
+  items: MangaItem[],
+  libraries: GalleryLibrary[],
+  activeLibraryId: string
+): Promise<void> {
   const records = items.map(toStoredRecord);
 
   // Persist to Browser IndexedDB
@@ -83,7 +89,17 @@ export async function persistLibraryRecords(items: MangaItem[]): Promise<void> {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('save_manga_data_json', {
-        recordsJson: JSON.stringify({ version: 1, updatedAt: Date.now(), items: records }, null, 2),
+        recordsJson: JSON.stringify(
+          {
+            version: 2,
+            updatedAt: Date.now(),
+            activeLibraryId,
+            libraries,
+            items: records,
+          },
+          null,
+          2
+        ),
       });
     } catch (err) {
       console.error('Tauri save_manga_data_json failed:', err);
@@ -91,15 +107,30 @@ export async function persistLibraryRecords(items: MangaItem[]): Promise<void> {
   }
 }
 
-export async function loadPersistedRecords(): Promise<StoredMangaRecord[]> {
+export async function loadPersistedLibraryState(): Promise<{
+  records: StoredMangaRecord[];
+  libraries?: GalleryLibrary[];
+  activeLibraryId?: string;
+}> {
   if (isTauriEnv()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const jsonStr = await invoke<string | null>('load_manga_data_json');
       if (jsonStr) {
         const parsed = JSON.parse(jsonStr);
-        if (Array.isArray(parsed)) return parsed;
-        if (parsed && Array.isArray(parsed.items)) return parsed.items;
+        if (Array.isArray(parsed)) {
+          return { records: parsed.map((r) => ({ ...r, libraryId: r.libraryId || DEFAULT_LIBRARY_ID })) };
+        }
+        if (parsed && Array.isArray(parsed.items)) {
+          return {
+            records: parsed.items.map((r: StoredMangaRecord) => ({
+              ...r,
+              libraryId: r.libraryId || DEFAULT_LIBRARY_ID,
+            })),
+            libraries: Array.isArray(parsed.libraries) && parsed.libraries.length > 0 ? parsed.libraries : undefined,
+            activeLibraryId: typeof parsed.activeLibraryId === 'string' ? parsed.activeLibraryId : undefined,
+          };
+        }
       }
     } catch (err) {
       console.error('Tauri load_manga_data_json failed:', err);
@@ -108,19 +139,21 @@ export async function loadPersistedRecords(): Promise<StoredMangaRecord[]> {
 
   try {
     const db = await openDb();
-    return await new Promise<StoredMangaRecord[]>((resolve, reject) => {
+    const rows = await new Promise<StoredMangaRecord[]>((resolve, reject) => {
       const tx = db.transaction(STORE_RECORDS, 'readonly');
       const req = tx.objectStore(STORE_RECORDS).getAll();
       req.onsuccess = () => resolve((req.result as StoredMangaRecord[]) || []);
       req.onerror = () => reject(req.error);
     });
+    return {
+      records: rows.map((r) => ({ ...r, libraryId: r.libraryId || DEFAULT_LIBRARY_ID })),
+    };
   } catch {
-    return [];
+    return { records: [] };
   }
 }
 
 export async function persistCoverWebp(coverFileName: string, bytes: Uint8Array): Promise<void> {
-  // Save to IndexedDB
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -133,7 +166,6 @@ export async function persistCoverWebp(coverFileName: string, bytes: Uint8Array)
     console.error('IndexedDB cover save error:', err);
   }
 
-  // Save to Tauri <exe_dir>/data/covers/<coverFileName>
   if (isTauriEnv()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -279,7 +311,10 @@ async function readCoverBytesForExport(item: MangaItem): Promise<Uint8Array | nu
   return null;
 }
 
-export async function exportJsonAndCoversZip(items: MangaItem[]): Promise<number> {
+export async function exportJsonAndCoversZip(
+  items: MangaItem[],
+  libraries: GalleryLibrary[] = [DEFAULT_LIBRARY]
+): Promise<number> {
   const zip = new JSZip();
   const dataFolder = zip.folder('data');
   const coversFolder = dataFolder?.folder('covers');
@@ -303,9 +338,10 @@ export async function exportJsonAndCoversZip(items: MangaItem[]): Promise<number
     'manga_library.json',
     JSON.stringify(
       {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         totalItems: records.length,
+        libraries,
         items: records,
       },
       null,
@@ -334,7 +370,7 @@ export async function exportJsonAndCoversZip(items: MangaItem[]): Promise<number
         });
         return exportedCovers;
       }
-      return -1; // cancelled
+      return -1;
     } catch (err) {
       console.error('Tauri save export dialog failed, falling back to browser download:', err);
     }

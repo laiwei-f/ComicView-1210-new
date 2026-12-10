@@ -52,18 +52,28 @@ export const TagPickerModal: React.FC<TagPickerModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[#242B3E] bg-[#111522] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#1E2538] px-5 py-4">
+      <div
+        style={{ backgroundColor: 'var(--app-surface)', borderColor: 'var(--app-border)', color: 'var(--app-text)' }}
+        className="w-full max-w-2xl overflow-hidden rounded-2xl border shadow-2xl"
+      >
+        <div
+          style={{ borderColor: 'var(--app-divider)' }}
+          className="flex items-center justify-between border-b px-5 py-4"
+        >
           <div>
-            <h3 className="text-base font-semibold text-white">添加 / 管理组合筛选标签</h3>
-            <p className="mt-0.5 text-xs text-slate-400">
-              当前逻辑：<span className="text-indigo-300 font-medium">{logic === 'AND' ? 'AND 且（全部包含）' : 'OR 或（满足其一）'}</span>
+            <h3 className="text-base font-semibold">添加 / 管理组合筛选标签</h3>
+            <p style={{ color: 'var(--app-text-muted)' }} className="mt-0.5 text-xs">
+              当前逻辑：
+              <span className="text-[#5B46F6] font-medium">
+                {logic === 'AND' ? 'AND 且（全部包含）' : 'OR 或（满足其一）'}
+              </span>
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-[#1C2236] hover:text-white transition-colors"
+            style={{ color: 'var(--app-text-muted)' }}
+            className="rounded-lg p-1.5 hover:bg-black/10"
           >
             <X className="h-5 w-5" />
           </button>
@@ -72,20 +82,33 @@ export const TagPickerModal: React.FC<TagPickerModalProps> = ({
         <div className="space-y-4 p-5">
           <div className="flex items-center gap-3">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <Search
+                style={{ color: 'var(--app-text-muted)' }}
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2"
+              />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索标签..."
-                className="w-full rounded-lg border border-[#242B3E] bg-[#0B0E17] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 focus:border-[#5B46F6] focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--app-input)',
+                  borderColor: 'var(--app-border)',
+                  color: 'var(--app-text)',
+                }}
+                className="w-full rounded-lg border py-2 pl-9 pr-3 text-sm focus:border-[#5B46F6] focus:outline-none"
               />
             </div>
             {activeEntries.length > 0 && (
               <button
                 type="button"
                 onClick={onClearAll}
-                className="rounded-lg border border-[#2A324A] bg-[#171D30] px-3 py-2 text-xs font-medium text-slate-300 hover:text-white whitespace-nowrap"
+                style={{
+                  backgroundColor: 'var(--app-elevated)',
+                  borderColor: 'var(--app-border)',
+                  color: 'var(--app-text-secondary)',
+                }}
+                className="rounded-lg border px-3 py-2 text-xs font-medium whitespace-nowrap"
               >
                 全部清空
               </button>
@@ -99,23 +122,31 @@ export const TagPickerModal: React.FC<TagPickerModalProps> = ({
                 return (
                   <div
                     key={tag}
+                    style={
+                      state
+                        ? undefined
+                        : { backgroundColor: 'var(--app-elevated)', borderColor: 'var(--app-border)' }
+                    }
                     className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
                       state === 'include'
                         ? 'border-[#5B46F6] bg-[#5B46F6]/15'
                         : state === 'exclude'
                         ? 'border-rose-500/60 bg-rose-500/10'
-                        : 'border-[#1E2538] bg-[#161B2B]'
+                        : ''
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
+                        style={state ? undefined : { color: 'var(--app-text)' }}
                         className={`truncate text-xs font-medium ${
-                          state === 'exclude' ? 'text-rose-300 line-through' : 'text-slate-200'
+                          state === 'exclude' ? 'text-rose-500 line-through' : ''
                         }`}
                       >
                         {tag}
                       </span>
-                      <span className="font-mono-tabular text-[11px] text-slate-500">{count}</span>
+                      <span style={{ color: 'var(--app-text-muted)' }} className="font-mono-tabular text-[11px]">
+                        {count}
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
@@ -125,7 +156,7 @@ export const TagPickerModal: React.FC<TagPickerModalProps> = ({
                         className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
                           state === 'include'
                             ? 'bg-[#5B46F6] text-white'
-                            : 'bg-[#20273C] text-slate-300 hover:bg-[#2B3552]'
+                            : 'bg-black/15 text-slate-400 hover:bg-[#5B46F6]/20 hover:text-[#5B46F6]'
                         }`}
                       >
                         {state === 'include' ? <Check className="h-3 w-3 inline" /> : <Plus className="h-3 w-3 inline" />} 包含
@@ -136,7 +167,7 @@ export const TagPickerModal: React.FC<TagPickerModalProps> = ({
                         className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
                           state === 'exclude'
                             ? 'bg-rose-600 text-white'
-                            : 'bg-[#20273C] text-slate-300 hover:bg-rose-500/20 hover:text-rose-300'
+                            : 'bg-black/15 text-slate-400 hover:bg-rose-500/20 hover:text-rose-500'
                         }`}
                       >
                         <Ban className="h-3 w-3 inline" /> 排除
@@ -151,14 +182,20 @@ export const TagPickerModal: React.FC<TagPickerModalProps> = ({
           {activeEntries.length > 0 && (
             <form
               onSubmit={handleSavePreset}
-              className="flex flex-wrap items-center gap-2 border-t border-[#1E2538] pt-4"
+              style={{ borderColor: 'var(--app-divider)' }}
+              className="flex flex-wrap items-center gap-2 border-t pt-4"
             >
               <input
                 type="text"
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 placeholder="将当前筛选存为常用组合名称..."
-                className="flex-1 min-w-48 rounded-lg border border-[#242B3E] bg-[#0B0E17] px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-[#5B46F6] focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--app-input)',
+                  borderColor: 'var(--app-border)',
+                  color: 'var(--app-text)',
+                }}
+                className="flex-1 min-w-48 rounded-lg border px-3 py-1.5 text-xs focus:border-[#5B46F6] focus:outline-none"
               />
               <button
                 type="submit"

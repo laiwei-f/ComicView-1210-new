@@ -1,4 +1,5 @@
 import { FilterPreset, MangaItem, MangaPageDescriptor, TagCategoryGroup } from '../types/manga';
+import { DEFAULT_LIBRARY_ID } from '../utils/storage';
 
 export const BUILTIN_PRESETS: FilterPreset[] = [
   {
@@ -409,6 +410,7 @@ export function buildDemoLibrary(): MangaItem[] {
   const now = Date.now();
   return RAW_DEMO_LIST.map((entry, idx) => ({
     id: entry.id,
+    libraryId: DEFAULT_LIBRARY_ID,
     code: entry.code,
     title: entry.title,
     author: entry.author,
