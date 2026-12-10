@@ -155,3 +155,8 @@ export function sanitizeCoverFileName(id: string): string {
   const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 72);
   return `${safe}.webp`;
 }
+
+export function sanitizeCustomCoverFileName(id: string): string {
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return `custom_${safe}.webp`;
+}

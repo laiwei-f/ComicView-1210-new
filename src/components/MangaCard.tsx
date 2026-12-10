@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import {
   Ban,
   BookOpen,
@@ -47,6 +47,11 @@ export const MangaCard: React.FC<MangaCardProps> = ({
   const [imgFailed, setImgFailed] = useState(false);
   const rawSealId = useId();
   const sealGradId = `sealGrad_${rawSealId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [item.coverUrl]);
+
   const showCoverImg = Boolean(item.coverUrl) && !imgFailed;
 
   const isCompleted = item.isCompleted;

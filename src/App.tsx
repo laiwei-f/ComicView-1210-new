@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { ClearDataModal } from './components/ClearDataModal';
 import { MangaCard } from './components/MangaCard';
-import { MangaEditModal } from './components/MangaEditModal';
+import { CustomCoverUpdate, MangaEditModal } from './components/MangaEditModal';
 import { MangaReader } from './components/MangaReader';
 import { TagMatrixView } from './components/TagMatrixView';
 import { TagPickerModal } from './components/TagPickerModal';
@@ -57,7 +57,9 @@ import {
   clearAllDataStore,
   ensureDataWorkspace,
   exportJsonAndCoversZip,
+  loadCoverWebpUrl,
   loadPersistedLibraryState,
+  persistCoverWebp,
   persistLibraryRecords,
   removePersistedCovers,
 } from './utils/dataStore';
@@ -106,7 +108,7 @@ import {
   setAddedOrderSeed,
 } from './utils/storage';
 import { getNextThemeId, getThemeConfig } from './utils/themes';
-import { sanitizeCoverFileName } from './utils/webpCover';
+import { sanitizeCoverFileName, sanitizeCustomCoverFileName } from './utils/webpCover';
 
 type ActiveTab = 'gallery' | 'matrix';
 
@@ -120,6 +122,7 @@ export default function App() {
   const [deletedIds, setDeletedIds] = useState<string[]>(() => loadDeletedIds());
 
   const [overrides, setOverrides] = useState<Record<string, MangaUserOverride>>(() => loadOverrides());
+  const [customCoverUrls, setCustomCoverUrls] = useState<Record<string, string>>({});
   const [customPresets, setCustomPresets] = useState<FilterPreset[]>(() => loadCustomPresets());
   const [readerSettings, setReaderSettings] = useState<ReaderSettings>(() => loadReaderSettings());
   const [appThemeId, setAppThemeId] = useState<AppBackgroundTheme>(() => loadAppTheme());
@@ -256,6 +259,31 @@ export default function App() {
           setAddedOrderSeed(s.nextAddedOrder);
         }
       }
+      const effectiveOverrides =
+        loaded.settings?.overrides && typeof loaded.settings.overrides === 'object'
+          ? loaded.settings.overrides
+          : loadOverrides();
+      const customCoverNames = Array.from(
+        new Set(
+          Object.values(effectiveOverrides)
+            .map((ov) => ov?.customCoverFileName)
+            .filter((name): name is string => Boolean(name))
+        )
+      );
+      if (customCoverNames.length > 0) {
+        const entries = await Promise.all(
+          customCoverNames.map(async (name) => [name, await loadCoverWebpUrl(name)] as const)
+        );
+        if (!cancelled) {
+          const loadedMap: Record<string, string> = {};
+          for (const [name, url] of entries) {
+            if (url) loadedMap[name] = url;
+          }
+          if (Object.keys(loadedMap).length > 0) {
+            setCustomCoverUrls((prev) => ({ ...loadedMap, ...prev }));
+          }
+        }
+      }
       if (loaded.records.length > 0) {
         const maxOrder = loaded.records.reduce(
           (max, rec) => (typeof rec.addedOrder === 'number' && rec.addedOrder > max ? rec.addedOrder : max),
@@ -349,6 +377,8 @@ export default function App() {
         const lastReadPage = ov.lastReadPage ?? item.lastReadPage;
         const isCompleted =
           ov.isCompleted ?? item.isCompleted ?? (pageCount > 0 && lastReadPage >= pageCount - 1);
+        const customCoverName = ov.customCoverFileName;
+        const customCoverUrl = customCoverName ? customCoverUrls[customCoverName] : undefined;
         return {
           ...item,
           libraryId,
@@ -361,9 +391,14 @@ export default function App() {
           lastReadPage,
           isCompleted,
           isFavorite: ov.isFavorite ?? item.isFavorite,
+          defaultCoverUrl: item.coverUrl,
+          coverUrl: customCoverUrl ?? item.coverUrl,
+          coverFileName: customCoverName && customCoverUrl ? customCoverName : item.coverFileName,
+          coverWebpBytes: customCoverName && customCoverUrl ? undefined : item.coverWebpBytes,
+          hasCustomCover: Boolean(customCoverName && customCoverUrl),
         };
       });
-  }, [localItems, demoItems, showDemo, deletedIds, overrides]);
+  }, [localItems, demoItems, showDemo, deletedIds, overrides, customCoverUrls]);
 
   // Counts per library
   const libraryCounts = useMemo(() => {
@@ -623,9 +658,16 @@ export default function App() {
       const toRemove = allLibrariesItems.filter((i) => i.libraryId === libId).map((i) => i.id);
       if (toRemove.length > 0) {
         const removeSet = new Set(toRemove);
-        const coversToRemove = localItems
-          .filter((i) => removeSet.has(i.id))
-          .map((i) => i.coverFileName || sanitizeCoverFileName(i.id));
+        const coversToRemove: string[] = [];
+        for (const i of localItems) {
+          if (removeSet.has(i.id)) {
+            coversToRemove.push(i.coverFileName || sanitizeCoverFileName(i.id));
+          }
+        }
+        for (const id of removeSet) {
+          const customName = overrides[id]?.customCoverFileName;
+          if (customName) coversToRemove.push(customName);
+        }
         setLocalItems((prev) => prev.filter((i) => !removeSet.has(i.id)));
 
         const demoIdsToRemove = toRemove.filter((id) => id.startsWith('demo_'));
@@ -644,7 +686,7 @@ export default function App() {
           return next;
         });
 
-        await removePersistedCovers(coversToRemove);
+        await removePersistedCovers(Array.from(new Set(coversToRemove)));
       }
 
       if (activeLibraryId === libId) {
@@ -652,7 +694,7 @@ export default function App() {
       }
       showToast(`已删除画廊库「${targetLib?.name || ''}」`);
     },
-    [libraries, allLibrariesItems, localItems, activeLibraryId, handleSelectLibrary, showToast]
+    [libraries, allLibrariesItems, localItems, overrides, activeLibraryId, handleSelectLibrary, showToast]
   );
 
   // Batch move selected cards to another library
@@ -767,16 +809,48 @@ export default function App() {
   );
 
   const handleSaveMetadata = useCallback(
-    (id: string, patch: MangaUserOverride) => {
-      setOverrides((prev) => saveOverride(id, patch, prev));
+    async (id: string, patch: MangaUserOverride, customCover?: CustomCoverUpdate) => {
+      const nextPatch: MangaUserOverride = { ...patch };
+
+      if (customCover && customCover.bytes.byteLength > 0) {
+        const customName = sanitizeCustomCoverFileName(id);
+        await persistCoverWebp(customName, customCover.bytes);
+        setCustomCoverUrls((prev) => {
+          const oldUrl = prev[customName];
+          if (oldUrl && oldUrl !== customCover.objectUrl && oldUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(oldUrl);
+          }
+          return { ...prev, [customName]: customCover.objectUrl };
+        });
+        nextPatch.customCoverFileName = customName;
+      } else if (customCover === null) {
+        const oldCustomName = overrides[id]?.customCoverFileName;
+        nextPatch.customCoverFileName = undefined;
+        if (oldCustomName) {
+          setCustomCoverUrls((prev) => {
+            const oldUrl = prev[oldCustomName];
+            if (oldUrl && oldUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(oldUrl);
+            }
+            const copy = { ...prev };
+            delete copy[oldCustomName];
+            return copy;
+          });
+          await removePersistedCovers([oldCustomName]);
+        }
+      }
+
+      setOverrides((prev) => saveOverride(id, nextPatch, prev));
       if (patch.libraryId) {
         setLocalItems((prev) =>
           prev.map((item) => (item.id === id ? { ...item, libraryId: patch.libraryId! } : item))
         );
       }
-      showToast('已保存作品信息并同步到 data JSON');
+      showToast(
+        customCover !== undefined ? '已更新作品信息与封面并同步保存' : '已保存作品信息并同步到 data JSON'
+      );
     },
-    [showToast]
+    [overrides, showToast]
   );
 
   const handleReaderProgress = useCallback((id: string, pageIndex: number, isCompleted: boolean) => {
@@ -790,10 +864,28 @@ export default function App() {
     });
   }, []);
 
-  const handleUpdateReaderSettings = useCallback((next: ReaderSettings) => {
-    setReaderSettings(next);
-    saveReaderSettings(next);
-  }, []);
+  const handleUpdateReadingItemSettings = useCallback(
+    (next: ReaderSettings) => {
+      const normalized = normalizeReaderSettings(next);
+      if (!readingItemId) {
+        setReaderSettings(normalized);
+        saveReaderSettings(normalized);
+        return;
+      }
+      setOverrides((prev) => saveOverride(readingItemId, { readerSettings: normalized }, prev));
+    },
+    [readingItemId]
+  );
+
+  const handleSaveAsDefaultReaderSettings = useCallback(
+    (next: ReaderSettings) => {
+      const normalized = normalizeReaderSettings(next);
+      setReaderSettings(normalized);
+      saveReaderSettings(normalized);
+      showToast('已将当前阅读模式与设置设为全局默认');
+    },
+    [showToast]
+  );
 
   const handleToggleShowDemo = useCallback(() => {
     setShowDemo((prev) => {
@@ -814,6 +906,10 @@ export default function App() {
         if (idSet.has(item.id)) {
           coversToRemove.push(item.coverFileName || sanitizeCoverFileName(item.id));
         }
+      }
+      for (const id of idsToDelete) {
+        const customName = overrides[id]?.customCoverFileName;
+        if (customName) coversToRemove.push(customName);
       }
 
       setLocalItems((prev) => prev.filter((item) => !idSet.has(item.id)));
@@ -840,10 +936,10 @@ export default function App() {
         return next;
       });
 
-      await removePersistedCovers(coversToRemove);
+      await removePersistedCovers(Array.from(new Set(coversToRemove)));
       showToast(`已删除 ${idsToDelete.length} 条漫画记录`);
     },
-    [localItems, showToast]
+    [localItems, overrides, showToast]
   );
 
   const handleDeleteSingle = useCallback(
@@ -888,9 +984,16 @@ export default function App() {
         return;
       }
 
-      const coversToRemove = localItems
-        .filter((item) => idSet.has(item.id))
-        .map((item) => item.coverFileName || sanitizeCoverFileName(item.id));
+      const coversToRemove: string[] = [];
+      for (const item of localItems) {
+        if (idSet.has(item.id)) {
+          coversToRemove.push(item.coverFileName || sanitizeCoverFileName(item.id));
+        }
+      }
+      for (const id of idSet) {
+        const customName = overrides[id]?.customCoverFileName;
+        if (customName) coversToRemove.push(customName);
+      }
 
       setLocalItems((prev) => prev.filter((item) => !idSet.has(item.id)));
 
@@ -921,7 +1024,7 @@ export default function App() {
       }
       setReadingItemId((prev) => (prev && idSet.has(prev) ? null : prev));
 
-      await removePersistedCovers(coversToRemove);
+      await removePersistedCovers(Array.from(new Set(coversToRemove)));
       showToast(`已清空画廊库「${targetLib?.name || '目标仓库'}」内的作品数据与 WebP 封面`);
     },
     [allLibrariesItems, libraries, localItems, overrides, activeLibraryId, showToast]
@@ -931,6 +1034,7 @@ export default function App() {
   const handleConfirmClearAllData = useCallback(async () => {
     setLocalItems([]);
     setOverrides({});
+    setCustomCoverUrls({});
     setCustomPresets([]);
     setDeletedIds([]);
     setLibraries([DEFAULT_LIBRARY]);
@@ -1206,6 +1310,13 @@ export default function App() {
     () => (readingItemId ? allLibrariesItems.find((i) => i.id === readingItemId) || null : null),
     [readingItemId, allLibrariesItems]
   );
+
+  const readingItemSettings = useMemo(() => {
+    if (!readingItem) return readerSettings;
+    const perManga = overrides[readingItem.id]?.readerSettings;
+    if (!perManga) return readerSettings;
+    return normalizeReaderSettings({ ...readerSettings, ...perManga });
+  }, [readingItem, overrides, readerSettings]);
 
   const allPresets = useMemo(() => [...BUILTIN_PRESETS, ...customPresets], [customPresets]);
   const completedCount = useMemo(
@@ -2395,8 +2506,9 @@ export default function App() {
       {readingItem && (
         <MangaReader
           item={readingItem}
-          settings={readerSettings}
-          onUpdateSettings={handleUpdateReaderSettings}
+          settings={readingItemSettings}
+          onUpdateSettings={handleUpdateReadingItemSettings}
+          onSaveAsDefaultSettings={handleSaveAsDefaultReaderSettings}
           onProgressChange={handleReaderProgress}
           onOpenLocalFolder={handleOpenLocalFolder}
           onClose={() => setReadingItemId(null)}

@@ -29,6 +29,7 @@ interface MangaReaderProps {
   item: MangaItem;
   settings: ReaderSettings;
   onUpdateSettings: (next: ReaderSettings) => void;
+  onSaveAsDefaultSettings?: (settings: ReaderSettings) => void;
   onProgressChange: (id: string, pageIndex: number, isCompleted: boolean) => void;
   onOpenLocalFolder?: (item: MangaItem) => void;
   onClose: () => void;
@@ -38,6 +39,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   item,
   settings,
   onUpdateSettings,
+  onSaveAsDefaultSettings,
   onProgressChange,
   onOpenLocalFolder,
   onClose,
@@ -1183,6 +1185,19 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                       </label>
                     </div>
                   )}
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                    <span className="text-[11px] text-slate-400">本作设置已独立记住</span>
+                    {onSaveAsDefaultSettings && (
+                      <button
+                        type="button"
+                        onClick={() => onSaveAsDefaultSettings(settings)}
+                        className="rounded-md bg-[#1B2235] px-2 py-1 text-[11px] font-medium text-indigo-300 hover:bg-[#5B46F6] hover:text-white"
+                      >
+                        设为全局默认
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

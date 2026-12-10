@@ -86,6 +86,8 @@ export interface MangaItem {
   coverGradient: string;
   coverFileName?: string;
   coverUrl?: string;
+  defaultCoverUrl?: string;
+  hasCustomCover?: boolean;
   coverWebpBytes?: Uint8Array;
   loadCoverUrl?: () => Promise<string | undefined>;
   loadPages: () => Promise<MangaPageDescriptor[]>;
@@ -124,6 +126,8 @@ export interface MangaUserOverride {
   lastReadPage?: number;
   isCompleted?: boolean;
   isFavorite?: boolean;
+  customCoverFileName?: string;
+  readerSettings?: ReaderSettings;
 }
 
 export interface FilterPreset {
