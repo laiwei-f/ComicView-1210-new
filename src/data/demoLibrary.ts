@@ -407,7 +407,7 @@ const RAW_DEMO_LIST: RawDemoEntry[] = [
 
 export function buildDemoLibrary(): MangaItem[] {
   const now = Date.now();
-  return RAW_DEMO_LIST.map((entry) => ({
+  return RAW_DEMO_LIST.map((entry, idx) => ({
     id: entry.id,
     code: entry.code,
     title: entry.title,
@@ -418,17 +418,19 @@ export function buildDemoLibrary(): MangaItem[] {
     likes: entry.likes,
     tags: entry.tags,
     addedAt: now - entry.daysAgo * 86400_000,
+    addedOrder: RAW_DEMO_LIST.length - idx,
     lastReadPage: 0,
+    isCompleted: false,
     isFavorite: false,
     sourceType: 'demo',
     sourcePath: `sample://${entry.id}`,
     coverGradient: entry.gradient,
     loadPages: async (): Promise<MangaPageDescriptor[]> =>
-      Array.from({ length: entry.pageCount }, (_, idx) => ({
-        index: idx,
-        name: `page_${String(idx + 1).padStart(3, '0')}.svg`,
+      Array.from({ length: entry.pageCount }, (_, pIdx) => ({
+        index: pIdx,
+        name: `page_${String(pIdx + 1).padStart(3, '0')}.svg`,
         loadUrl: async () =>
-          createDemoMangaSvgPage(entry.title, entry.author, entry.code, idx, entry.pageCount, entry.accent),
+          createDemoMangaSvgPage(entry.title, entry.author, entry.code, pIdx, entry.pageCount, entry.accent),
       })),
   }));
 }

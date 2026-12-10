@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -46,6 +46,104 @@ fn get_modified_ms(path: &Path) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn resolve_exe_data_dir() -> Result<PathBuf, String> {
+    let exe_path = std::env::current_exe().map_err(|e| format!("Failed to locate exe: {}", e))?;
+    let exe_dir = exe_path
+        .parent()
+        .ok_or_else(|| "Failed to locate exe directory".to_string())?;
+    Ok(exe_dir.join("data"))
+}
+
+fn sanitize_safe_filename(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return Err("Invalid filename".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+fn ensure_data_dirs() -> Result<String, String> {
+    let data_dir = resolve_exe_data_dir()?;
+    let covers_dir = data_dir.join("covers");
+    fs::create_dir_all(&covers_dir).map_err(|e| format!("Failed creating data/covers: {}", e))?;
+    Ok(data_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn save_manga_data_json(records_json: String) -> Result<String, String> {
+    let data_dir = resolve_exe_data_dir()?;
+    fs::create_dir_all(&data_dir).map_err(|e| format!("Failed creating data dir: {}", e))?;
+    let json_path = data_dir.join("manga_library.json");
+    fs::write(&json_path, records_json.as_bytes())
+        .map_err(|e| format!("Failed writing manga_library.json: {}", e))?;
+    Ok(json_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn load_manga_data_json() -> Result<Option<String>, String> {
+    let data_dir = resolve_exe_data_dir()?;
+    let json_path = data_dir.join("manga_library.json");
+    if !json_path.exists() {
+        return Ok(None);
+    }
+    let content =
+        fs::read_to_string(&json_path).map_err(|e| format!("Failed reading manga_library.json: {}", e))?;
+    Ok(Some(content))
+}
+
+#[tauri::command]
+fn save_cover_webp(cover_filename: String, webp_bytes: Vec<u8>) -> Result<String, String> {
+    let safe_name = sanitize_safe_filename(&cover_filename)?;
+    let covers_dir = resolve_exe_data_dir()?.join("covers");
+    fs::create_dir_all(&covers_dir).map_err(|e| format!("Failed creating covers dir: {}", e))?;
+    let cover_path = covers_dir.join(safe_name);
+    fs::write(&cover_path, &webp_bytes).map_err(|e| format!("Failed writing cover webp: {}", e))?;
+    Ok(cover_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn read_cover_webp(cover_filename: String) -> Result<Response, String> {
+    let safe_name = sanitize_safe_filename(&cover_filename)?;
+    let cover_path = resolve_exe_data_dir()?.join("covers").join(safe_name);
+    let bytes = fs::read(&cover_path).map_err(|e| format!("Failed reading cover webp: {}", e))?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+fn delete_cover_webp(cover_filename: String) -> Result<(), String> {
+    let safe_name = sanitize_safe_filename(&cover_filename)?;
+    let cover_path = resolve_exe_data_dir()?.join("covers").join(safe_name);
+    if cover_path.exists() {
+        fs::remove_file(&cover_path).map_err(|e| format!("Failed deleting cover webp: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_all_data_dir() -> Result<(), String> {
+    let data_dir = resolve_exe_data_dir()?;
+    let json_path = data_dir.join("manga_library.json");
+    if json_path.exists() {
+        let _ = fs::remove_file(&json_path);
+    }
+    let covers_dir = data_dir.join("covers");
+    if covers_dir.exists() {
+        let _ = fs::remove_dir_all(&covers_dir);
+    }
+    fs::create_dir_all(&covers_dir).map_err(|e| format!("Failed recreating data/covers: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn write_export_zip(dest_path: String, zip_bytes: Vec<u8>) -> Result<(), String> {
+    fs::write(&dest_path, &zip_bytes).map_err(|e| format!("Failed exporting zip: {}", e))
 }
 
 fn scan_archive_internal(archive_path: &Path) -> Option<DiscoveredMangaEntry> {
@@ -159,7 +257,6 @@ fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, String> {
 #[tauri::command]
 fn read_manga_page(source_type: String, base_path: String, entry_path: String) -> Result<Response, String> {
     if source_type == "folder" {
-        // Prevent path traversal outside base_path
         let rel = Path::new(&entry_path);
         for comp in rel.components() {
             if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
@@ -167,7 +264,7 @@ fn read_manga_page(source_type: String, base_path: String, entry_path: String) -
             }
         }
         let full_path = Path::new(&base_path).join(rel);
-        let bytes = std::fs::read(&full_path).map_err(|e| format!("Read error: {}", e))?;
+        let bytes = fs::read(&full_path).map_err(|e| format!("Read error: {}", e))?;
         return Ok(Response::new(bytes));
     }
 
@@ -189,7 +286,18 @@ fn read_manga_page(source_type: String, base_path: String, entry_path: String) -
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan_manga_path, read_manga_page])
+        .invoke_handler(tauri::generate_handler![
+            ensure_data_dirs,
+            save_manga_data_json,
+            load_manga_data_json,
+            save_cover_webp,
+            read_cover_webp,
+            delete_cover_webp,
+            clear_all_data_dir,
+            write_export_zip,
+            scan_manga_path,
+            read_manga_page
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
