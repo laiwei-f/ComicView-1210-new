@@ -65,23 +65,47 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const webtoonRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const decodedImgsRef = useRef<Record<number, HTMLImageElement>>({});
   const loadingIndicesRef = useRef<Set<number>>(new Set());
+  const pagesRef = useRef<MangaPageDescriptor[]>([]);
+  const resolvedUrlsRef = useRef<Record<number, string>>({});
+  const pageDimsRef = useRef<Record<number, { width: number; height: number }>>({});
+  const lastReadySpreadRef = useRef<number[]>([]);
+  const itemLoadPagesRef = useRef(item.loadPages);
+  const itemLastReadPageRef = useRef(item.lastReadPage);
+  const itemPageCountRef = useRef(item.pageCount);
   const wheelLockRef = useRef<number>(0);
   const programmaticScrollUntilRef = useRef<number>(0);
   const hasScrolledInitialWebtoonRef = useRef(false);
 
+  itemLoadPagesRef.current = item.loadPages;
+  itemLastReadPageRef.current = item.lastReadPage;
+  itemPageCountRef.current = item.pageCount;
+  pagesRef.current = pages;
+  resolvedUrlsRef.current = resolvedUrls;
+  pageDimsRef.current = pageDims;
+
   useEffect(() => {
     let cancelled = false;
+    const initialPage = Math.max(
+      0,
+      Math.min(itemLastReadPageRef.current || 0, Math.max(0, itemPageCountRef.current - 1))
+    );
+    setCurrentPage(initialPage);
     setLoadingList(true);
     setPageDims({});
     setResolvedUrls({});
     setStitchResults({});
+    pagesRef.current = [];
+    resolvedUrlsRef.current = {};
+    pageDimsRef.current = {};
+    lastReadySpreadRef.current = [];
     decodedImgsRef.current = {};
     loadingIndicesRef.current.clear();
     hasScrolledInitialWebtoonRef.current = false;
-    item
-      .loadPages()
+    itemLoadPagesRef
+      .current()
       .then((list) => {
         if (!cancelled) {
+          pagesRef.current = list;
           setPages(list);
           setLoadingList(false);
         }
@@ -93,7 +117,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [item]);
+  }, [item.id]);
 
   // Dynamically measure actual display viewport whenever window, fullscreen, HUD, or thumb strip changes
   useEffect(() => {
@@ -101,10 +125,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     if (!el) return;
 
     const updateSize = () => {
-      setViewportSize({
-        width: el.clientWidth,
-        height: el.clientHeight,
-      });
+      const nextW = el.clientWidth;
+      const nextH = el.clientHeight;
+      setViewportSize((prev) =>
+        prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }
+      );
     };
 
     updateSize();
@@ -117,82 +142,113 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     };
   }, [showHud, showThumbs, isFullscreen, settings.readingMode]);
 
-  const ensurePagesLoaded = useCallback(
-    async (indices: number[]) => {
-      const targets = indices.filter(
-        (idx) =>
-          idx >= 0 &&
-          idx < pages.length &&
-          !resolvedUrls[idx] &&
-          !loadingIndicesRef.current.has(idx)
-      );
-      if (targets.length === 0) return;
+  const decodeSinglePage = useCallback(async (idx: number) => {
+    const list = pagesRef.current;
+    if (
+      idx < 0 ||
+      idx >= list.length ||
+      resolvedUrlsRef.current[idx] ||
+      loadingIndicesRef.current.has(idx)
+    ) {
+      return;
+    }
 
-      for (const idx of targets) loadingIndicesRef.current.add(idx);
-
-      await Promise.all(
-        targets.map(async (idx) => {
+    loadingIndicesRef.current.add(idx);
+    try {
+      const url = await list[idx].loadUrl();
+      let natW = 0;
+      let natH = 0;
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = async () => {
           try {
-            const url = await pages[idx].loadUrl();
-            // Pre-decode bitmap into memory & record natural dimensions before mounting <img>
-            await new Promise<void>((resolve) => {
-              const img = new Image();
-              img.crossOrigin = 'anonymous';
-              img.onload = async () => {
-                try {
-                  if (typeof img.decode === 'function') {
-                    await img.decode();
-                  }
-                } catch {
-                  // decode() may reject for SVG/data URLs in some engines; onload is sufficient
-                }
-                decodedImgsRef.current[idx] = img;
-                if (img.naturalWidth && img.naturalHeight) {
-                  setPageDims((prev) =>
-                    prev[idx]
-                      ? prev
-                      : { ...prev, [idx]: { width: img.naturalWidth, height: img.naturalHeight } }
-                  );
-                }
-                resolve();
-              };
-              img.onerror = () => resolve();
-              img.src = url;
-            });
-            setResolvedUrls((prev) => (prev[idx] ? prev : { ...prev, [idx]: url }));
-          } catch (err) {
-            console.error('Page decode error:', idx, err);
-          } finally {
-            loadingIndicesRef.current.delete(idx);
+            if (typeof img.decode === 'function') {
+              await img.decode();
+            }
+          } catch {
+            // decode() may reject for SVG/data URLs in some engines; onload is sufficient
           }
-        })
-      );
+          decodedImgsRef.current[idx] = img;
+          natW = img.naturalWidth;
+          natH = img.naturalHeight;
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = url;
+      });
+
+      if (pagesRef.current !== list) return;
+
+      if (natW > 0 && natH > 0) {
+        pageDimsRef.current = { ...pageDimsRef.current, [idx]: { width: natW, height: natH } };
+        setPageDims((prev) => (prev[idx] ? prev : { ...prev, [idx]: { width: natW, height: natH } }));
+      }
+      resolvedUrlsRef.current = { ...resolvedUrlsRef.current, [idx]: url };
+      setResolvedUrls((prev) => (prev[idx] ? prev : { ...prev, [idx]: url }));
+    } catch (err) {
+      console.error('Page decode error:', idx, err);
+    } finally {
+      loadingIndicesRef.current.delete(idx);
+    }
+  }, []);
+
+  const ensurePagesLoaded = useCallback(
+    async (priorityIndices: number[], backgroundIndices: number[] = []) => {
+      const list = pagesRef.current;
+      const filterTargets = (indices: number[]) =>
+        Array.from(new Set(indices)).filter(
+          (idx) =>
+            idx >= 0 &&
+            idx < list.length &&
+            !resolvedUrlsRef.current[idx] &&
+            !loadingIndicesRef.current.has(idx)
+        );
+
+      const priorityTargets = filterTargets(priorityIndices);
+      if (priorityTargets.length > 0) {
+        await Promise.all(priorityTargets.map((idx) => decodeSinglePage(idx)));
+      }
+
+      const bgTargets = filterTargets(backgroundIndices);
+      if (bgTargets.length > 0) {
+        for (let i = 0; i < bgTargets.length; i += 2) {
+          if (pagesRef.current !== list) break;
+          const chunk = bgTargets.slice(i, i + 2);
+          await Promise.all(chunk.map((idx) => decodeSinglePage(idx)));
+        }
+      }
     },
-    [pages, resolvedUrls]
+    [decodeSinglePage]
   );
 
   useEffect(() => {
     if (pages.length === 0) return;
     if (settings.readingMode === 'webtoon') {
-      const batch: number[] = [];
-      for (let i = Math.max(0, currentPage - 2); i <= Math.min(pages.length - 1, currentPage + 8); i++) {
-        batch.push(i);
+      const priority = [currentPage, currentPage + 1];
+      const bg: number[] = [];
+      for (let i = Math.max(0, currentPage - 3); i <= Math.min(pages.length - 1, currentPage + 10); i++) {
+        if (i !== currentPage && i !== currentPage + 1) bg.push(i);
       }
-      ensurePagesLoaded(batch);
+      ensurePagesLoaded(priority, bg);
     } else {
-      ensurePagesLoaded([
-        currentPage,
+      const priority =
+        settings.readingMode === 'double' || settings.autoStitchSpread
+          ? [currentPage, currentPage + 1]
+          : [currentPage];
+      const bg = [
         currentPage + 1,
         currentPage + 2,
+        currentPage - 1,
         currentPage + 3,
         currentPage + 4,
-        currentPage - 1,
         currentPage - 2,
-      ]);
+      ];
+      ensurePagesLoaded(priority, bg);
     }
-  }, [currentPage, pages, settings.readingMode, ensurePagesLoaded]);
+  }, [currentPage, pages, settings.readingMode, settings.autoStitchSpread, ensurePagesLoaded]);
 
-  // Background seam continuity inspection for single-page auto-stitching
+  // Background seam continuity inspection for single-page auto-stitching (including upcoming pages)
   useEffect(() => {
     if (settings.readingMode !== 'single' || !settings.autoStitchSpread || pages.length < 2) {
       return;
@@ -217,9 +273,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       });
     };
 
-    const candidateStarts = [currentPage, currentPage - 2, currentPage - 1].filter(
-      (idx) => idx >= 0 && idx + 1 < pages.length
-    );
+    const candidateStarts = [
+      currentPage,
+      currentPage + 1,
+      currentPage + 2,
+      currentPage - 2,
+      currentPage - 1,
+    ].filter((idx) => idx >= 0 && idx + 1 < pages.length);
 
     (async () => {
       for (const startIdx of candidateStarts) {
@@ -340,6 +400,51 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     if (currentPage + 1 < pages.length) pair.push(currentPage + 1);
     return settings.direction === 'rtl' ? [...pair].reverse() : pair;
   }, [pages.length, settings.readingMode, settings.coverOffset, settings.direction, currentPage, isAutoStitchedCurrent]);
+
+  const isTargetSpreadReady = useMemo(
+    () => spreadIndices.length > 0 && spreadIndices.every((idx) => Boolean(resolvedUrls[idx])),
+    [spreadIndices, resolvedUrls]
+  );
+
+  if (isTargetSpreadReady) {
+    lastReadySpreadRef.current = spreadIndices;
+  }
+
+  const activeSpread = useMemo(() => {
+    if (isTargetSpreadReady) return spreadIndices;
+    const prev = lastReadySpreadRef.current;
+    if (prev.length > 0 && prev.every((idx) => Boolean(resolvedUrls[idx]))) {
+      return prev;
+    }
+    return [];
+  }, [isTargetSpreadReady, spreadIndices, resolvedUrls]);
+
+  // Keep active spread + adjacent pre-decoded pages mounted in the DOM so flipping has zero mount/GPU flicker
+  const renderPoolIndices = useMemo(() => {
+    if (settings.readingMode === 'webtoon') return [];
+    const set = new Set<number>();
+    for (const idx of activeSpread) {
+      if (resolvedUrls[idx]) set.add(idx);
+    }
+    for (let offset = -2; offset <= 4; offset++) {
+      const idx = currentPage + offset;
+      if (idx >= 0 && idx < pages.length && resolvedUrls[idx]) {
+        set.add(idx);
+      }
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [settings.readingMode, activeSpread, currentPage, pages.length, resolvedUrls]);
+
+  // Reset scroll to top when switching pages in zoomed/width-fit non-webtoon mode
+  useEffect(() => {
+    if (settings.readingMode === 'webtoon') return;
+    const el = viewportRef.current;
+    if (!el) return;
+    if (el.scrollTop !== 0 || el.scrollLeft !== 0) {
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [currentPage, settings.readingMode]);
 
   // Report reading progress & completion whenever current page changes
   useEffect(() => {
@@ -1098,7 +1203,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       <div
         ref={viewportRef}
         onWheel={handleViewportWheel}
-        className="relative flex-1 overflow-auto"
+        className={`relative flex-1 ${
+          settings.readingMode !== 'webtoon' && settings.fitMode === 'contain' && settings.zoom <= 100
+            ? 'overflow-hidden'
+            : 'overflow-auto'
+        }`}
       >
         {loadingList ? (
           <div className="flex h-full items-center justify-center text-sm text-slate-400">
@@ -1116,6 +1225,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
           >
             {pages.map((p) => {
               const url = resolvedUrls[p.index];
+              const dims = pageDims[p.index];
               return (
                 <div
                   key={p.index}
@@ -1129,11 +1239,18 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                       src={url}
                       alt={p.name}
                       referrerPolicy="no-referrer"
+                      decoding="sync"
+                      draggable={false}
                       onLoad={(e) => handleImageLoad(p.index, e)}
                       className="block w-full h-auto m-0 p-0 select-none"
                     />
                   ) : (
-                    <div className="flex h-96 w-full items-center justify-center border-y border-white/10 bg-white/5 text-xs text-slate-400">
+                    <div
+                      style={dims ? { aspectRatio: `${dims.width} / ${dims.height}` } : undefined}
+                      className={`flex w-full items-center justify-center border-y border-white/10 bg-white/5 text-xs text-slate-400 ${
+                        dims ? '' : 'h-96'
+                      }`}
+                    >
                       正在加载第 {p.index + 1} 页...
                     </div>
                   )}
@@ -1143,6 +1260,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
           </div>
         ) : (
           <div className="relative flex min-h-full min-w-full w-fit items-center justify-center p-0">
+            {/* Subtle non-blocking decoding pill when jumping to an uncached page */}
+            {!isTargetSpreadReady && activeSpread.length > 0 && (
+              <div className="pointer-events-none fixed left-1/2 top-16 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/75 px-3 py-1 text-[11px] font-medium text-slate-200 backdrop-blur-md shadow-lg">
+                正在解码第 {currentPage + 1} 页...
+              </div>
+            )}
+
             {/* Click Left Zone */}
             <button
               type="button"
@@ -1155,34 +1279,55 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               </span>
             </button>
 
-            {/* Center Manga Spread / Page — crisp instant swap, zero resize flicker */}
+            {/* Center Manga Spread / Page — kept-alive GPU-warmed pool for zero-flicker page flips */}
             <div
               onClick={() => setShowHud((v) => !v)}
               className="z-0 flex items-center justify-center"
               style={{ gap: `${activeDoubleGap}px` }}
             >
-              {spreadIndices.map((idx) => {
-                const url = resolvedUrls[idx];
-                return url ? (
-                  <img
-                    key={idx}
-                    src={url}
-                    alt={`Page ${idx + 1}`}
-                    referrerPolicy="no-referrer"
-                    decoding="sync"
-                    onLoad={(e) => handleImageLoad(idx, e)}
-                    style={getDynamicPageStyle(idx)}
-                    className="block shrink-0 shadow-2xl"
-                  />
-                ) : (
-                  <div
-                    key={idx}
-                    className="flex h-[70vh] w-[50vh] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400"
-                  >
-                    正在解码第 {idx + 1} 页...
-                  </div>
-                );
-              })}
+              {activeSpread.length === 0 ? (
+                <div className="flex h-[70vh] w-[50vh] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400">
+                  正在解码第 {currentPage + 1} 页...
+                </div>
+              ) : (
+                renderPoolIndices.map((idx) => {
+                  const url = resolvedUrls[idx];
+                  if (!url) return null;
+                  const posInSpread = activeSpread.indexOf(idx);
+                  const isVisible = posInSpread !== -1;
+
+                  return (
+                    <img
+                      key={idx}
+                      src={url}
+                      alt={isVisible ? `Page ${idx + 1}` : ''}
+                      aria-hidden={!isVisible}
+                      referrerPolicy="no-referrer"
+                      decoding="sync"
+                      draggable={false}
+                      onLoad={(e) => handleImageLoad(idx, e)}
+                      style={
+                        isVisible
+                          ? { ...getDynamicPageStyle(idx), order: posInSpread }
+                          : {
+                              ...getDynamicPageStyle(idx),
+                              position: 'fixed',
+                              left: 0,
+                              top: 0,
+                              opacity: 0,
+                              pointerEvents: 'none',
+                              zIndex: -1,
+                            }
+                      }
+                      className={
+                        isVisible
+                          ? 'block shrink-0 shadow-2xl select-none'
+                          : 'block shrink-0 select-none'
+                      }
+                    />
+                  );
+                })
+              )}
             </div>
 
             {/* Click Right Zone */}

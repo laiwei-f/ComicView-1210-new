@@ -317,6 +317,87 @@ async function extractFastZipEntryBlob(file: File, entry: FastZipEntry): Promise
   }
 }
 
+interface IndexedArchivePage {
+  sortKey: string;
+  displayName: string;
+  loadBlob: () => Promise<Blob>;
+  loadUrl: () => Promise<string>;
+}
+
+async function indexArchiveFilePages(
+  file: File,
+  prefixPath: string,
+  urlCache: Map<string, string>
+): Promise<IndexedArchivePage[]> {
+  const fastEntries = await tryParseFastZipEntries(file);
+
+  if (fastEntries !== null) {
+    if (fastEntries.length === 0) return [];
+
+    let jszipFallbackPromise: Promise<JSZip> | null = null;
+    const getFallbackZip = () => {
+      if (!jszipFallbackPromise) jszipFallbackPromise = JSZip.loadAsync(file);
+      return jszipFallbackPromise;
+    };
+
+    const extractFastEntry = async (entry: FastZipEntry): Promise<Blob> => {
+      const fastBlob = await extractFastZipEntryBlob(file, entry);
+      if (fastBlob) return fastBlob;
+      const zip = await getFallbackZip();
+      const blob = await zip.files[entry.name].async('blob');
+      return blob.type ? blob : new Blob([blob], { type: guessMimeType(entry.name) });
+    };
+
+    return fastEntries.map((entry) => {
+      const cacheKey = `${prefixPath}::${entry.name}`;
+      const baseName = entry.name.split('/').pop() || entry.name;
+      return {
+        sortKey: prefixPath ? `${prefixPath}/${entry.name}` : entry.name,
+        displayName: baseName,
+        loadBlob: () => extractFastEntry(entry),
+        loadUrl: async () => {
+          const existing = urlCache.get(cacheKey);
+          if (existing) return existing;
+          const typedBlob = await extractFastEntry(entry);
+          const url = URL.createObjectURL(typedBlob);
+          urlCache.set(cacheKey, url);
+          return url;
+        },
+      };
+    });
+  }
+
+  const zip = await JSZip.loadAsync(file);
+  const imageEntries = Object.keys(zip.files)
+    .filter((path) => !zip.files[path].dir && isImageFileName(path))
+    .sort(compareNatural);
+
+  if (imageEntries.length === 0) return [];
+
+  const extractZipEntry = async (entryName: string): Promise<Blob> => {
+    const blob = await zip.files[entryName].async('blob');
+    return blob.type ? blob : new Blob([blob], { type: guessMimeType(entryName) });
+  };
+
+  return imageEntries.map((entryName) => {
+    const cacheKey = `${prefixPath}::${entryName}`;
+    const baseName = entryName.split('/').pop() || entryName;
+    return {
+      sortKey: prefixPath ? `${prefixPath}/${entryName}` : entryName,
+      displayName: baseName,
+      loadBlob: () => extractZipEntry(entryName),
+      loadUrl: async () => {
+        const existing = urlCache.get(cacheKey);
+        if (existing) return existing;
+        const typedBlob = await extractZipEntry(entryName);
+        const url = URL.createObjectURL(typedBlob);
+        urlCache.set(cacheKey, url);
+        return url;
+      },
+    };
+  });
+}
+
 export async function createMangaFromArchiveFile(
   file: File,
   relativePath?: string,
@@ -807,9 +888,16 @@ async function buildTauriMangaItemsFromEntries(
   onProgress?.(0, total, validEntries[0]?.titleRaw || '');
 
   const items = await runWithConcurrency(validEntries, IMPORT_CONCURRENCY, async (entry) => {
-    const sortedPages = [...entry.pageEntries].sort(compareNatural);
+    const sortedPages = [...entry.pageEntries].sort((a, b) =>
+      compareNatural(a.replace(/::/g, '/'), b.replace(/::/g, '/'))
+    );
     const itemId = `tauri_${libraryId}_${entry.id}`;
     const parsed = parseMangaMetadataFromName(entry.titleRaw, entry.sourceType);
+    const hasNestedArchive = entry.sourceType === 'folder' && sortedPages.some((p) => p.includes('::'));
+    const tags =
+      hasNestedArchive && !parsed.tags.includes('压缩包漫画')
+        ? [...parsed.tags, '压缩包漫画']
+        : parsed.tags;
     const firstBlob = await fetchTauriPageBlob(entry.sourceType, entry.sourcePath, sortedPages[0]);
     const webpCover = await generateAndPersistWebpCover(itemId, firstBlob);
 
@@ -826,7 +914,7 @@ async function buildTauriMangaItemsFromEntries(
       pageCount: sortedPages.length,
       rating: 4.88,
       likes: 1400 + ((sortedPages.length * 41) % 9000),
-      tags: parsed.tags,
+      tags,
       addedAt: Date.now(),
       addedOrder: allocateAddedOrder(),
       lastReadPage: 0,
@@ -842,7 +930,7 @@ async function buildTauriMangaItemsFromEntries(
       loadPages: async (): Promise<MangaPageDescriptor[]> =>
         sortedPages.map((pageEntry, idx) => ({
           index: idx,
-          name: pageEntry.split(/[\\/]/).pop() || pageEntry,
+          name: pageEntry.split(/::|[\\/]/).pop() || pageEntry,
           loadUrl: () => loadTauriPageBlobUrl(entry.sourceType, entry.sourcePath, pageEntry, urlCache),
         })),
     } satisfies MangaItem;
@@ -890,22 +978,126 @@ export async function scanTauriFoldersAsCards(
   return buildTauriMangaItemsFromEntries(valid, libraryId, onProgress);
 }
 
+async function createMangaFromMixedFolderCard(
+  folderName: string,
+  folderPath: string,
+  imageEntries: Array<{ relName: string; getFile: () => Promise<File> }>,
+  archiveEntries: Array<{ relName: string; getFile: () => Promise<File> }>,
+  libraryId: string,
+  onProgress?: ImportProgressCallback
+): Promise<MangaItem | null> {
+  const urlCache = new Map<string, string>();
+  const allSources: IndexedArchivePage[] = [];
+
+  for (const img of imageEntries) {
+    const baseName = img.relName.split('/').pop() || img.relName;
+    allSources.push({
+      sortKey: img.relName,
+      displayName: baseName,
+      loadBlob: () => img.getFile(),
+      loadUrl: async () => {
+        const cached = urlCache.get(img.relName);
+        if (cached) return cached;
+        const f = await img.getFile();
+        const url = URL.createObjectURL(f);
+        urlCache.set(img.relName, url);
+        return url;
+      },
+    });
+  }
+
+  const totalSteps = Math.max(1, archiveEntries.length);
+  let doneSteps = 0;
+  onProgress?.(0, totalSteps, archiveEntries[0]?.relName || folderName);
+
+  if (archiveEntries.length > 0) {
+    const batches = await runWithConcurrency(archiveEntries, IMPORT_CONCURRENCY, async (arch) => {
+      try {
+        const file = await arch.getFile();
+        return await indexArchiveFilePages(file, arch.relName, urlCache);
+      } catch (err) {
+        console.error('Failed indexing nested archive in folder card:', arch.relName, err);
+        return [] as IndexedArchivePage[];
+      } finally {
+        doneSteps += 1;
+        onProgress?.(doneSteps, totalSteps, arch.relName);
+      }
+    });
+    for (const batch of batches) {
+      allSources.push(...batch);
+    }
+  }
+
+  allSources.sort((a, b) => compareNatural(a.sortKey, b.sortKey));
+  if (allSources.length === 0) return null;
+
+  const itemId = `local_folder_card_${libraryId}_${folderPath}_${allSources.length}`;
+  const parsed = parseMangaMetadataFromName(folderName, 'folder');
+  const tags =
+    archiveEntries.length > 0 && !parsed.tags.includes('压缩包漫画')
+      ? [...parsed.tags, '压缩包漫画']
+      : parsed.tags;
+
+  const firstBlob = await allSources[0].loadBlob();
+  const webpCover = await generateAndPersistWebpCover(itemId, firstBlob);
+  onProgress?.(totalSteps, totalSteps, folderName);
+
+  return {
+    id: itemId,
+    libraryId,
+    code: hashCode(folderPath),
+    title: parsed.title,
+    author: parsed.author,
+    language: parsed.language,
+    pageCount: allSources.length,
+    rating: 4.88,
+    likes: 1500 + ((allSources.length * 53) % 9500),
+    tags,
+    addedAt: Date.now(),
+    addedOrder: allocateAddedOrder(),
+    lastReadPage: 0,
+    isCompleted: false,
+    isFavorite: false,
+    sourceType: 'folder',
+    sourcePath: folderPath,
+    coverGradient: pickGradient(folderPath),
+    coverUrl: webpCover.coverUrl,
+    coverFileName: webpCover.coverFileName,
+    coverWebpBytes: webpCover.coverWebpBytes,
+    loadCoverUrl: async () => webpCover.coverUrl,
+    loadPages: async (): Promise<MangaPageDescriptor[]> =>
+      allSources.map((src, idx) => ({
+        index: idx,
+        name: src.displayName,
+        loadUrl: src.loadUrl,
+      })),
+  };
+}
+
 export async function scanDirectoryHandleAsSingleCard(
   dirHandle: FileSystemDirectoryHandle,
   libraryId = DEFAULT_LIBRARY_ID,
   onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
-  const collected: Array<{ name: string; getFile: () => Promise<File> }> = [];
+  const imageEntries: Array<{ relName: string; getFile: () => Promise<File> }> = [];
+  const archiveEntries: Array<{ relName: string; getFile: () => Promise<File> }> = [];
 
   async function walk(handle: FileSystemDirectoryHandle, prefix: string) {
     const subDirs: Array<{ name: string; handle: FileSystemDirectoryHandle }> = [];
     for await (const entry of handle.values()) {
-      if (entry.kind === 'file' && isImageFileName(entry.name)) {
+      if (entry.kind === 'file') {
         const relName = prefix ? `${prefix}/${entry.name}` : entry.name;
-        collected.push({
-          name: relName,
-          getFile: () => (entry as FileSystemFileHandle).getFile(),
-        });
+        if (isImageFileName(entry.name)) {
+          imageEntries.push({
+            relName,
+            getFile: () => (entry as FileSystemFileHandle).getFile(),
+          });
+        } else if (isArchiveFileName(entry.name)) {
+          archiveEntries.push({
+            relName,
+            getFile: () => (entry as FileSystemFileHandle).getFile(),
+          });
+        }
       } else if (entry.kind === 'directory' && !entry.name.startsWith('.') && entry.name !== '__MACOSX') {
         subDirs.push({ name: entry.name, handle: entry as FileSystemDirectoryHandle });
       }
@@ -917,10 +1109,16 @@ export async function scanDirectoryHandleAsSingleCard(
 
   onProgress?.(0, 1, dirHandle.name);
   await walk(dirHandle, '');
-  if (collected.length === 0) return [];
+  if (imageEntries.length === 0 && archiveEntries.length === 0) return [];
 
-  const item = await createMangaFromImageFiles(dirHandle.name, dirHandle.name, collected, libraryId);
-  onProgress?.(1, 1, dirHandle.name);
+  const item = await createMangaFromMixedFolderCard(
+    dirHandle.name,
+    dirHandle.name,
+    imageEntries,
+    archiveEntries,
+    libraryId,
+    onProgress
+  );
   return item ? [item] : [];
 }
 
@@ -929,24 +1127,36 @@ export async function scanBrowserFileListAsSingleCard(
   libraryId = DEFAULT_LIBRARY_ID,
   onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
-  const images: Array<{ name: string; getFile: () => Promise<File> }> = [];
+  const imageEntries: Array<{ relName: string; getFile: () => Promise<File> }> = [];
+  const archiveEntries: Array<{ relName: string; getFile: () => Promise<File> }> = [];
   let rootName = '本地导入文件夹';
 
   for (let i = 0; i < fileList.length; i++) {
     const file = fileList[i];
     const rel = file.webkitRelativePath || file.name;
-    if (i === 0 && rel.includes('/')) {
-      rootName = rel.split('/')[0] || rootName;
+    if (rel.includes('/')) {
+      const candidateRoot = rel.split('/')[0];
+      if (candidateRoot && rootName === '本地导入文件夹') {
+        rootName = candidateRoot;
+      }
     }
+    if (rel.includes('__MACOSX') || file.name.startsWith('.')) continue;
     if (isImageFileName(file.name)) {
-      images.push({ name: rel, getFile: async () => file });
+      imageEntries.push({ relName: rel, getFile: async () => file });
+    } else if (isArchiveFileName(file.name)) {
+      archiveEntries.push({ relName: rel, getFile: async () => file });
     }
   }
 
-  if (images.length === 0) return [];
-  onProgress?.(0, 1, rootName);
-  const item = await createMangaFromImageFiles(rootName, rootName, images, libraryId);
-  onProgress?.(1, 1, rootName);
+  if (imageEntries.length === 0 && archiveEntries.length === 0) return [];
+  const item = await createMangaFromMixedFolderCard(
+    rootName,
+    rootName,
+    imageEntries,
+    archiveEntries,
+    libraryId,
+    onProgress
+  );
   return item ? [item] : [];
 }
 
@@ -983,10 +1193,12 @@ export async function rehydrateStoredRecords(records: StoredMangaRecord[]): Prom
             }
           }
           if (!matched) return [];
-          const sortedPages = [...matched.pageEntries].sort(compareNatural);
+          const sortedPages = [...matched.pageEntries].sort((a, b) =>
+            compareNatural(a.replace(/::/g, '/'), b.replace(/::/g, '/'))
+          );
           return sortedPages.map((pageEntry, idx) => ({
             index: idx,
-            name: pageEntry.split(/[\\/]/).pop() || pageEntry,
+            name: pageEntry.split(/::|[\\/]/).pop() || pageEntry,
             loadUrl: () => loadTauriPageBlobUrl(matched!.sourceType, matched!.sourcePath, pageEntry, urlCache),
           }));
         } catch (err) {

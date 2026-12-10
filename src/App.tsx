@@ -1048,7 +1048,7 @@ export default function App() {
           mergeLocalItems(items);
           showToast(`已将 ${items.length} 个文件夹添加为独立漫画卡片`);
         } else if (paths.length > 0) {
-          showToast('所选文件夹内未检测到可读取的图片文件');
+          showToast('所选文件夹内未检测到可读取的图片或 ZIP/CBZ 压缩包');
         }
       } catch (err) {
         console.error(err);
@@ -1071,7 +1071,7 @@ export default function App() {
           mergeLocalItems(items);
           showToast(`已将文件夹「${items[0].title}」添加为 1 张漫画卡片`);
         } else {
-          showToast('所选文件夹内未检测到图片文件');
+          showToast('所选文件夹内未检测到图片或 ZIP/CBZ 压缩包');
         }
         setIsImporting(false);
         setImportProgress(null);
@@ -1152,7 +1152,7 @@ export default function App() {
         mergeLocalItems(items);
         showToast(`已将文件夹「${items[0].title}」添加为 1 张漫画卡片`);
       } else {
-        showToast('所选文件夹内未检测到图片文件');
+        showToast('所选文件夹内未检测到图片或 ZIP/CBZ 压缩包');
       }
     } catch (err) {
       console.error(err);
@@ -1315,7 +1315,7 @@ export default function App() {
               type="button"
               onClick={handleImportFolderAsCard}
               disabled={isImporting}
-              title="将所选文件夹整体添加为 1 张漫画卡片（含内部章节子文件夹图片）"
+              title="将所选文件夹整体添加为 1 张漫画卡片（支持内含图片、章节子文件夹及 ZIP/CBZ 压缩包）"
               style={{ backgroundColor: theme.elevatedBg, borderColor: theme.borderColor, color: theme.textPrimary }}
               className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium hover:border-[#5B46F6]/70 transition-colors whitespace-nowrap"
             >

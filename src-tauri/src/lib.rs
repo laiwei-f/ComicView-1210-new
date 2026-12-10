@@ -331,6 +331,27 @@ async fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, Stri
         .map_err(|e| format!("Scan task failed: {}", e))?
 }
 
+fn scan_nested_archive_pages(rel_archive: &str, archive_path: &Path) -> Vec<String> {
+    let Ok(file) = File::open(archive_path) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let Ok(archive) = ZipArchive::new(reader) else {
+        return Vec::new();
+    };
+    let mut pages = Vec::new();
+    for name in archive.file_names() {
+        if name.ends_with('/') {
+            continue;
+        }
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if !is_hidden_or_junk(name) && !base.starts_with('.') && is_image_ext(base) {
+            pages.push(format!("{}::{}", rel_archive, name));
+        }
+    }
+    pages
+}
+
 fn scan_folder_as_single_card_blocking(path: String) -> Result<Option<DiscoveredMangaEntry>, String> {
     let root = PathBuf::from(&path);
     if !root.exists() {
@@ -341,6 +362,8 @@ fn scan_folder_as_single_card_blocking(path: String) -> Result<Option<Discovered
     }
 
     let mut pages: Vec<String> = Vec::new();
+    let mut archive_files: Vec<(String, PathBuf)> = Vec::new();
+
     for entry in WalkDir::new(&root)
         .follow_links(true)
         .into_iter()
@@ -353,14 +376,43 @@ fn scan_folder_as_single_card_blocking(path: String) -> Result<Option<Discovered
         let p = entry.path();
         if p.is_file() {
             let file_name = entry.file_name().to_string_lossy().to_string();
-            if is_image_ext(&file_name) {
-                if let Ok(rel) = p.strip_prefix(&root) {
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    if !rel_str.is_empty() {
-                        pages.push(rel_str);
-                    }
+            if let Ok(rel) = p.strip_prefix(&root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if rel_str.is_empty() {
+                    continue;
+                }
+                if is_image_ext(&file_name) {
+                    pages.push(rel_str);
+                } else if is_archive_ext(&file_name) {
+                    archive_files.push((rel_str, p.to_path_buf()));
                 }
             }
+        }
+    }
+
+    if !archive_files.is_empty() {
+        let worker_count = archive_files.len().min(6);
+        let chunk_size = (archive_files.len() + worker_count - 1) / worker_count;
+        let partial_batches: Vec<Vec<String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = archive_files
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut batch = Vec::new();
+                        for (rel_arch, arch_path) in chunk {
+                            batch.extend(scan_nested_archive_pages(rel_arch, arch_path));
+                        }
+                        batch
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect()
+        });
+        for batch in partial_batches {
+            pages.extend(batch);
         }
     }
 
@@ -493,6 +545,33 @@ async fn read_manga_page(
 ) -> Result<Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if source_type == "folder" {
+            if let Some((arch_rel, inner_entry)) = entry_path.split_once("::") {
+                if is_archive_ext(arch_rel) {
+                    let rel_arch = Path::new(arch_rel);
+                    for comp in rel_arch.components() {
+                        if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+                            return Err("Invalid archive entry path".to_string());
+                        }
+                    }
+                    let full_arch_path = Path::new(&base_path).join(rel_arch);
+                    if full_arch_path.is_file() {
+                        let file = File::open(&full_arch_path)
+                            .map_err(|e| format!("Open nested archive error: {}", e))?;
+                        let reader = BufReader::new(file);
+                        let mut archive = ZipArchive::new(reader)
+                            .map_err(|e| format!("Nested zip parse error: {}", e))?;
+                        let mut entry = archive
+                            .by_name(inner_entry)
+                            .map_err(|e| format!("Nested zip entry not found: {}", e))?;
+                        let mut buf = Vec::with_capacity(entry.size() as usize);
+                        entry
+                            .read_to_end(&mut buf)
+                            .map_err(|e| format!("Read nested zip entry error: {}", e))?;
+                        return Ok(Response::new(buf));
+                    }
+                }
+            }
+
             let rel = Path::new(&entry_path);
             for comp in rel.components() {
                 if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
