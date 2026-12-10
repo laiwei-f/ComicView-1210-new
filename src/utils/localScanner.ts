@@ -6,6 +6,9 @@ import { convertImageToWebp, sanitizeCoverFileName } from './webpCover';
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
 const ARCHIVE_EXTENSIONS = new Set(['zip', 'cbz']);
+const IMPORT_CONCURRENCY = 4;
+
+export type ImportProgressCallback = (done: number, total: number, currentName: string) => void;
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -33,6 +36,28 @@ export function isArchiveFileName(name: string): boolean {
   const base = name.split('/').pop() || name;
   if (base.startsWith('.')) return false;
   return ARCHIVE_EXTENSIONS.has(getExtension(base));
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+
+  const runner = async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runner());
+  await Promise.all(workers);
+  return results;
 }
 
 const COVER_GRADIENTS = [
@@ -138,23 +163,242 @@ async function generateAndPersistWebpCover(
   return { coverUrl: fallbackUrl };
 }
 
+// ============================================================================
+// Fast Browser ZIP Central-Directory Indexer (reads only header bytes + 1st cover)
+// Eliminates loading hundreds of MB per archive into RAM during gallery import!
+// ============================================================================
+
+interface FastZipEntry {
+  name: string;
+  method: number;
+  compSize: number;
+  uncompSize: number;
+  localOffset: number;
+}
+
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+const utf8LenientDecoder = new TextDecoder('utf-8');
+let gbkDecoder: TextDecoder | null = null;
+try {
+  gbkDecoder = new TextDecoder('gb18030');
+} catch {
+  gbkDecoder = null;
+}
+
+function decodeZipFilename(bytes: Uint8Array, isUtf8Flag: boolean): string {
+  if (isUtf8Flag) return utf8LenientDecoder.decode(bytes);
+  try {
+    return utf8FatalDecoder.decode(bytes);
+  } catch {
+    if (gbkDecoder) {
+      try {
+        return gbkDecoder.decode(bytes);
+      } catch {
+        // ignore
+      }
+    }
+    return utf8LenientDecoder.decode(bytes);
+  }
+}
+
+async function tryParseFastZipEntries(file: File): Promise<FastZipEntry[] | null> {
+  if (file.size < 22) return null;
+
+  const tailLen = Math.min(file.size, 65557);
+  const tailBuf = await file.slice(file.size - tailLen, file.size).arrayBuffer();
+  const tailBytes = new Uint8Array(tailBuf);
+  const tailView = new DataView(tailBuf);
+
+  let eocdPos = -1;
+  for (let i = tailBytes.length - 22; i >= 0; i--) {
+    if (
+      tailBytes[i] === 0x50 &&
+      tailBytes[i + 1] === 0x4b &&
+      tailBytes[i + 2] === 0x05 &&
+      tailBytes[i + 3] === 0x06
+    ) {
+      const commentLen = tailView.getUint16(i + 20, true);
+      if (i + 22 + commentLen === tailBytes.length) {
+        eocdPos = i;
+        break;
+      }
+    }
+  }
+
+  if (eocdPos < 0) return null;
+
+  const diskNum = tailView.getUint16(eocdPos + 4, true);
+  const cdDisk = tailView.getUint16(eocdPos + 6, true);
+  const entryCount = tailView.getUint16(eocdPos + 10, true);
+  const cdSize = tailView.getUint32(eocdPos + 12, true);
+  const cdOffset = tailView.getUint32(eocdPos + 16, true);
+
+  // Bail out to JSZip for multi-disk or Zip64 archives
+  if (
+    diskNum !== 0 ||
+    cdDisk !== 0 ||
+    entryCount === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff ||
+    cdOffset + cdSize > file.size
+  ) {
+    return null;
+  }
+
+  const cdBuf = await file.slice(cdOffset, cdOffset + cdSize).arrayBuffer();
+  const cdBytes = new Uint8Array(cdBuf);
+  const cdView = new DataView(cdBuf);
+
+  const entries: FastZipEntry[] = [];
+  let pos = 0;
+
+  while (pos + 46 <= cdBytes.length) {
+    if (cdView.getUint32(pos, true) !== 0x02014b50) break;
+
+    const flags = cdView.getUint16(pos + 8, true);
+    const method = cdView.getUint16(pos + 10, true);
+    const compSize = cdView.getUint32(pos + 20, true);
+    const uncompSize = cdView.getUint32(pos + 24, true);
+    const nameLen = cdView.getUint16(pos + 28, true);
+    const extraLen = cdView.getUint16(pos + 30, true);
+    const commentLen = cdView.getUint16(pos + 32, true);
+    const localOffset = cdView.getUint32(pos + 42, true);
+
+    if (pos + 46 + nameLen > cdBytes.length) break;
+
+    const nameBytes = cdBytes.subarray(pos + 46, pos + 46 + nameLen);
+    const name = decodeZipFilename(nameBytes, (flags & 0x0800) !== 0);
+    const isDir = name.endsWith('/');
+
+    if (!isDir && isImageFileName(name)) {
+      if (
+        (flags & 0x0001) !== 0 || // encrypted
+        compSize === 0xffffffff ||
+        uncompSize === 0xffffffff ||
+        localOffset === 0xffffffff
+      ) {
+        return null; // fallback to JSZip
+      }
+      entries.push({ name, method, compSize, uncompSize, localOffset });
+    }
+
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+
+  entries.sort((a, b) => compareNatural(a.name, b.name));
+  return entries;
+}
+
+async function extractFastZipEntryBlob(file: File, entry: FastZipEntry): Promise<Blob | null> {
+  if (entry.method !== 0 && (entry.method !== 8 || typeof DecompressionStream === 'undefined')) {
+    return null;
+  }
+  const lfhBuf = await file.slice(entry.localOffset, entry.localOffset + 30).arrayBuffer();
+  if (lfhBuf.byteLength < 30) return null;
+  const lfhView = new DataView(lfhBuf);
+  if (lfhView.getUint32(0, true) !== 0x04034b50) return null;
+
+  const lfhNameLen = lfhView.getUint16(26, true);
+  const lfhExtraLen = lfhView.getUint16(28, true);
+  const dataStart = entry.localOffset + 30 + lfhNameLen + lfhExtraLen;
+  const compSlice = file.slice(dataStart, dataStart + entry.compSize);
+  const mime = guessMimeType(entry.name);
+
+  if (entry.method === 0) {
+    return new Blob([compSlice], { type: mime });
+  }
+
+  try {
+    const decompressedStream = compSlice.stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const rawBlob = await new Response(decompressedStream).blob();
+    return new Blob([rawBlob], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
 export async function createMangaFromArchiveFile(
   file: File,
   relativePath?: string,
   libraryId = DEFAULT_LIBRARY_ID
 ): Promise<MangaItem | null> {
   try {
+    const fullPath = relativePath || file.name;
+    const itemId = `local_archive_${libraryId}_${fullPath}_${file.size}`;
+    const parsed = parseMangaMetadataFromName(file.name, 'archive');
+    const urlCache = new Map<string, string>();
+
+    // Attempt super-fast File.slice() Central Directory read first
+    const fastEntries = await tryParseFastZipEntries(file);
+
+    if (fastEntries !== null) {
+      if (fastEntries.length === 0) return null;
+
+      let jszipFallbackPromise: Promise<JSZip> | null = null;
+      const getFallbackZip = () => {
+        if (!jszipFallbackPromise) jszipFallbackPromise = JSZip.loadAsync(file);
+        return jszipFallbackPromise;
+      };
+
+      const extractFastEntry = async (entry: FastZipEntry): Promise<Blob> => {
+        const fastBlob = await extractFastZipEntryBlob(file, entry);
+        if (fastBlob) return fastBlob;
+        const zip = await getFallbackZip();
+        const blob = await zip.files[entry.name].async('blob');
+        return blob.type ? blob : new Blob([blob], { type: guessMimeType(entry.name) });
+      };
+
+      const loadFastUrl = async (entry: FastZipEntry): Promise<string> => {
+        const existing = urlCache.get(entry.name);
+        if (existing) return existing;
+        const typedBlob = await extractFastEntry(entry);
+        const url = URL.createObjectURL(typedBlob);
+        urlCache.set(entry.name, url);
+        return url;
+      };
+
+      const firstBlob = await extractFastEntry(fastEntries[0]);
+      const webpCover = await generateAndPersistWebpCover(itemId, firstBlob);
+
+      return {
+        id: itemId,
+        libraryId,
+        code: hashCode(fullPath + file.size),
+        title: parsed.title,
+        author: parsed.author,
+        language: parsed.language,
+        pageCount: fastEntries.length,
+        rating: 4.85,
+        likes: 1200 + ((fastEntries.length * 37) % 8500),
+        tags: parsed.tags,
+        addedAt: Date.now(),
+        addedOrder: allocateAddedOrder(),
+        lastReadPage: 0,
+        isCompleted: false,
+        isFavorite: false,
+        sourceType: 'archive',
+        sourcePath: fullPath,
+        coverGradient: pickGradient(fullPath),
+        coverUrl: webpCover.coverUrl,
+        coverFileName: webpCover.coverFileName,
+        coverWebpBytes: webpCover.coverWebpBytes,
+        loadCoverUrl: async () => webpCover.coverUrl,
+        loadPages: async (): Promise<MangaPageDescriptor[]> =>
+          fastEntries.map((entry, idx) => ({
+            index: idx,
+            name: entry.name.split('/').pop() || entry.name,
+            loadUrl: () => loadFastUrl(entry),
+          })),
+      };
+    }
+
+    // Fallback: full JSZip parse for Zip64 / encrypted / non-standard ZIPs
     const zip = await JSZip.loadAsync(file);
     const imageEntries = Object.keys(zip.files)
       .filter((path) => !zip.files[path].dir && isImageFileName(path))
       .sort(compareNatural);
 
     if (imageEntries.length === 0) return null;
-
-    const fullPath = relativePath || file.name;
-    const itemId = `local_archive_${libraryId}_${fullPath}_${file.size}`;
-    const parsed = parseMangaMetadataFromName(file.name, 'archive');
-    const urlCache = new Map<string, string>();
 
     const loadEntryUrl = async (entryName: string): Promise<string> => {
       const existing = urlCache.get(entryName);
@@ -265,9 +509,14 @@ export async function createMangaFromImageFiles(
 
 export async function scanDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
-  libraryId = DEFAULT_LIBRARY_ID
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
-  const discovered: MangaItem[] = [];
+  type Task =
+    | { kind: 'folder'; name: string; path: string; images: Array<{ name: string; getFile: () => Promise<File> }> }
+    | { kind: 'archive'; name: string; path: string; handle: FileSystemFileHandle };
+
+  const tasks: Task[] = [];
 
   async function walk(handle: FileSystemDirectoryHandle, currentPath: string) {
     const directImages: Array<{ name: string; getFile: () => Promise<File> }> = [];
@@ -290,14 +539,16 @@ export async function scanDirectoryHandle(
     }
 
     if (directImages.length > 0) {
-      const item = await createMangaFromImageFiles(handle.name, currentPath, directImages, libraryId);
-      if (item) discovered.push(item);
+      tasks.push({ kind: 'folder', name: handle.name, path: currentPath, images: directImages });
     }
 
     for (const arch of archives) {
-      const file = await arch.handle.getFile();
-      const archItem = await createMangaFromArchiveFile(file, `${currentPath}/${arch.name}`, libraryId);
-      if (archItem) discovered.push(archItem);
+      tasks.push({
+        kind: 'archive',
+        name: arch.name,
+        path: `${currentPath}/${arch.name}`,
+        handle: arch.handle,
+      });
     }
 
     for (const sub of subDirs.sort((a, b) => compareNatural(a.name, b.name))) {
@@ -306,14 +557,30 @@ export async function scanDirectoryHandle(
   }
 
   await walk(dirHandle, dirHandle.name);
-  return discovered;
+
+  let done = 0;
+  const total = tasks.length;
+  onProgress?.(0, total, tasks[0]?.name || '');
+
+  const results = await runWithConcurrency(tasks, IMPORT_CONCURRENCY, async (task) => {
+    const res =
+      task.kind === 'folder'
+        ? await createMangaFromImageFiles(task.name, task.path, task.images, libraryId)
+        : await createMangaFromArchiveFile(await task.handle.getFile(), task.path, libraryId);
+    done += 1;
+    onProgress?.(done, total, task.name);
+    return res;
+  });
+
+  return results.filter((item): item is MangaItem => item !== null);
 }
 
 export async function scanBrowserFileList(
   fileList: FileList,
-  libraryId = DEFAULT_LIBRARY_ID
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
-  const items: MangaItem[] = [];
+  const archiveTasks: Array<{ file: File; rel: string }> = [];
   const folderBuckets = new Map<string, Array<{ name: string; getFile: () => Promise<File> }>>();
 
   for (let i = 0; i < fileList.length; i++) {
@@ -321,8 +588,7 @@ export async function scanBrowserFileList(
     const rel = file.webkitRelativePath || file.name;
 
     if (isArchiveFileName(file.name)) {
-      const archItem = await createMangaFromArchiveFile(file, rel, libraryId);
-      if (archItem) items.push(archItem);
+      archiveTasks.push({ file, rel });
       continue;
     }
 
@@ -335,20 +601,39 @@ export async function scanBrowserFileList(
     }
   }
 
-  for (const [folderPath, files] of folderBuckets.entries()) {
-    const folderName = folderPath.split('/').pop() || folderPath;
-    const item = await createMangaFromImageFiles(folderName, folderPath, files, libraryId);
-    if (item) items.push(item);
-  }
+  const folderTasks = Array.from(folderBuckets.entries()).map(([folderPath, files]) => ({
+    folderName: folderPath.split('/').pop() || folderPath,
+    folderPath,
+    files,
+  }));
 
-  return items;
+  const total = archiveTasks.length + folderTasks.length;
+  let done = 0;
+  onProgress?.(0, total, archiveTasks[0]?.file.name || folderTasks[0]?.folderName || '');
+
+  const [archResults, folderResults] = await Promise.all([
+    runWithConcurrency(archiveTasks, IMPORT_CONCURRENCY, async (t) => {
+      const item = await createMangaFromArchiveFile(t.file, t.rel, libraryId);
+      done += 1;
+      onProgress?.(done, total, t.file.name);
+      return item;
+    }),
+    runWithConcurrency(folderTasks, IMPORT_CONCURRENCY, async (t) => {
+      const item = await createMangaFromImageFiles(t.folderName, t.folderPath, t.files, libraryId);
+      done += 1;
+      onProgress?.(done, total, t.folderName);
+      return item;
+    }),
+  ]);
+
+  return [...archResults, ...folderResults].filter((item): item is MangaItem => item !== null);
 }
 
 export async function scanDroppedItems(
   dataTransfer: DataTransfer,
-  libraryId = DEFAULT_LIBRARY_ID
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
-  const discovered: MangaItem[] = [];
   const entries: FileSystemEntry[] = [];
 
   if (dataTransfer.items && dataTransfer.items.length > 0) {
@@ -360,7 +645,7 @@ export async function scanDroppedItems(
   }
 
   if (entries.length === 0 && dataTransfer.files.length > 0) {
-    return scanBrowserFileList(dataTransfer.files, libraryId);
+    return scanBrowserFileList(dataTransfer.files, libraryId, onProgress);
   }
 
   async function readEntryFile(fileEntry: FileSystemFileEntry): Promise<File> {
@@ -380,12 +665,21 @@ export async function scanDroppedItems(
     return all;
   }
 
+  type DropTask =
+    | { kind: 'archive'; name: string; path: string; fileEntry: FileSystemFileEntry }
+    | { kind: 'folder'; name: string; path: string; images: Array<{ name: string; getFile: () => Promise<File> }> };
+
+  const tasks: DropTask[] = [];
+
   async function traverse(entry: FileSystemEntry, currentPath: string) {
     if (entry.isFile) {
-      const file = await readEntryFile(entry as FileSystemFileEntry);
-      if (isArchiveFileName(file.name)) {
-        const archItem = await createMangaFromArchiveFile(file, currentPath, libraryId);
-        if (archItem) discovered.push(archItem);
+      if (isArchiveFileName(entry.name)) {
+        tasks.push({
+          kind: 'archive',
+          name: entry.name,
+          path: currentPath,
+          fileEntry: entry as FileSystemFileEntry,
+        });
       }
       return;
     }
@@ -404,9 +698,12 @@ export async function scanDroppedItems(
               getFile: () => readEntryFile(child as FileSystemFileEntry),
             });
           } else if (isArchiveFileName(child.name)) {
-            const file = await readEntryFile(child as FileSystemFileEntry);
-            const archItem = await createMangaFromArchiveFile(file, `${currentPath}/${child.name}`, libraryId);
-            if (archItem) discovered.push(archItem);
+            tasks.push({
+              kind: 'archive',
+              name: child.name,
+              path: `${currentPath}/${child.name}`,
+              fileEntry: child as FileSystemFileEntry,
+            });
           }
         } else if (child.isDirectory) {
           childDirs.push(child);
@@ -414,8 +711,7 @@ export async function scanDroppedItems(
       }
 
       if (directImages.length > 0) {
-        const folderItem = await createMangaFromImageFiles(entry.name, currentPath, directImages, libraryId);
-        if (folderItem) discovered.push(folderItem);
+        tasks.push({ kind: 'folder', name: entry.name, path: currentPath, images: directImages });
       }
 
       for (const dir of childDirs) {
@@ -435,16 +731,29 @@ export async function scanDroppedItems(
   }
 
   if (looseImages.length > 0) {
-    const looseItem = await createMangaFromImageFiles(
-      '拖放导入图片集',
-      `dropped_${Date.now()}`,
-      looseImages,
-      libraryId
-    );
-    if (looseItem) discovered.push(looseItem);
+    tasks.push({
+      kind: 'folder',
+      name: '拖放导入图片集',
+      path: `dropped_${Date.now()}`,
+      images: looseImages,
+    });
   }
 
-  return discovered;
+  let done = 0;
+  const total = tasks.length;
+  onProgress?.(0, total, tasks[0]?.name || '');
+
+  const results = await runWithConcurrency(tasks, IMPORT_CONCURRENCY, async (task) => {
+    const res =
+      task.kind === 'folder'
+        ? await createMangaFromImageFiles(task.name, task.path, task.images, libraryId)
+        : await createMangaFromArchiveFile(await readEntryFile(task.fileEntry), task.path, libraryId);
+    done += 1;
+    onProgress?.(done, total, task.name);
+    return res;
+  });
+
+  return results.filter((item): item is MangaItem => item !== null);
 }
 
 interface TauriDiscoveredEntry {
@@ -488,73 +797,82 @@ async function loadTauriPageBlobUrl(
 
 export async function scanTauriPaths(
   paths: string[],
-  libraryId = DEFAULT_LIBRARY_ID
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
   const { invoke } = await import('@tauri-apps/api/core');
-  const discovered: MangaItem[] = [];
   const urlCache = new Map<string, string>();
 
-  for (const targetPath of paths) {
+  // Step 1: Scan all selected paths concurrently in Rust backend
+  const entryBatches = await runWithConcurrency(paths, IMPORT_CONCURRENCY, async (targetPath) => {
     try {
-      const entries = await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: targetPath });
-      for (const entry of entries) {
-        const sortedPages = [...entry.pageEntries].sort(compareNatural);
-        if (sortedPages.length === 0) continue;
-
-        const itemId = `tauri_${libraryId}_${entry.id}`;
-        const parsed = parseMangaMetadataFromName(entry.titleRaw, entry.sourceType);
-        const firstBlob = await fetchTauriPageBlob(entry.sourceType, entry.sourcePath, sortedPages[0]);
-        const webpCover = await generateAndPersistWebpCover(itemId, firstBlob);
-
-        discovered.push({
-          id: itemId,
-          libraryId,
-          code: hashCode(entry.sourcePath),
-          title: parsed.title,
-          author: parsed.author,
-          language: parsed.language,
-          pageCount: sortedPages.length,
-          rating: 4.88,
-          likes: 1400 + ((sortedPages.length * 41) % 9000),
-          tags: parsed.tags,
-          addedAt: Date.now(),
-          addedOrder: allocateAddedOrder(),
-          lastReadPage: 0,
-          isCompleted: false,
-          isFavorite: false,
-          sourceType: entry.sourceType,
-          sourcePath: entry.sourcePath,
-          coverGradient: pickGradient(entry.sourcePath),
-          coverUrl: webpCover.coverUrl,
-          coverFileName: webpCover.coverFileName,
-          coverWebpBytes: webpCover.coverWebpBytes,
-          loadCoverUrl: async () => webpCover.coverUrl,
-          loadPages: async (): Promise<MangaPageDescriptor[]> =>
-            sortedPages.map((pageEntry, idx) => ({
-              index: idx,
-              name: pageEntry.split(/[\\/]/).pop() || pageEntry,
-              loadUrl: () => loadTauriPageBlobUrl(entry.sourceType, entry.sourcePath, pageEntry, urlCache),
-            })),
-        });
-      }
+      return await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: targetPath });
     } catch (err) {
       console.error('Tauri scan failed for path:', targetPath, err);
+      return [] as TauriDiscoveredEntry[];
     }
-  }
+  });
 
-  return discovered;
+  const allEntries = entryBatches.flat().filter((e) => e.pageEntries.length > 0);
+  const total = allEntries.length;
+  let done = 0;
+  onProgress?.(0, total, allEntries[0]?.titleRaw || '');
+
+  // Step 2: Generate WebP covers & persist metadata concurrently (4 workers)
+  const items = await runWithConcurrency(allEntries, IMPORT_CONCURRENCY, async (entry) => {
+    const sortedPages = [...entry.pageEntries].sort(compareNatural);
+    const itemId = `tauri_${libraryId}_${entry.id}`;
+    const parsed = parseMangaMetadataFromName(entry.titleRaw, entry.sourceType);
+    const firstBlob = await fetchTauriPageBlob(entry.sourceType, entry.sourcePath, sortedPages[0]);
+    const webpCover = await generateAndPersistWebpCover(itemId, firstBlob);
+
+    done += 1;
+    onProgress?.(done, total, parsed.title);
+
+    return {
+      id: itemId,
+      libraryId,
+      code: hashCode(entry.sourcePath),
+      title: parsed.title,
+      author: parsed.author,
+      language: parsed.language,
+      pageCount: sortedPages.length,
+      rating: 4.88,
+      likes: 1400 + ((sortedPages.length * 41) % 9000),
+      tags: parsed.tags,
+      addedAt: Date.now(),
+      addedOrder: allocateAddedOrder(),
+      lastReadPage: 0,
+      isCompleted: false,
+      isFavorite: false,
+      sourceType: entry.sourceType,
+      sourcePath: entry.sourcePath,
+      coverGradient: pickGradient(entry.sourcePath),
+      coverUrl: webpCover.coverUrl,
+      coverFileName: webpCover.coverFileName,
+      coverWebpBytes: webpCover.coverWebpBytes,
+      loadCoverUrl: async () => webpCover.coverUrl,
+      loadPages: async (): Promise<MangaPageDescriptor[]> =>
+        sortedPages.map((pageEntry, idx) => ({
+          index: idx,
+          name: pageEntry.split(/[\\/]/).pop() || pageEntry,
+          loadUrl: () => loadTauriPageBlobUrl(entry.sourceType, entry.sourcePath, pageEntry, urlCache),
+        })),
+    } satisfies MangaItem;
+  });
+
+  return items;
 }
 
 export async function rehydrateStoredRecords(records: StoredMangaRecord[]): Promise<MangaItem[]> {
   const urlCache = new Map<string, string>();
-  const results: MangaItem[] = [];
+  const validRecords = records.filter((rec) => rec.sourceType !== 'demo');
 
-  for (const rec of records) {
-    if (rec.sourceType === 'demo') continue;
+  const results = await runWithConcurrency(validRecords, 8, async (rec) => {
     const coverFileName = rec.coverFileName || sanitizeCoverFileName(rec.id);
     const coverUrl = await loadCoverWebpUrl(coverFileName);
 
-    results.push({
+    return {
       ...rec,
       libraryId: rec.libraryId || DEFAULT_LIBRARY_ID,
       coverFileName,
@@ -578,14 +896,15 @@ export async function rehydrateStoredRecords(records: StoredMangaRecord[]): Prom
           return [];
         }
       },
-    });
-  }
+    } satisfies MangaItem;
+  });
 
   return results;
 }
 
 export async function pickTauriFolderAndScan(
-  libraryId = DEFAULT_LIBRARY_ID
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
 ): Promise<{ paths: string[]; items: MangaItem[] }> {
   const { open } = await import('@tauri-apps/plugin-dialog');
   const selected = await open({
@@ -595,12 +914,13 @@ export async function pickTauriFolderAndScan(
   });
   if (!selected) return { paths: [], items: [] };
   const paths = Array.isArray(selected) ? selected : [selected];
-  const items = await scanTauriPaths(paths, libraryId);
+  const items = await scanTauriPaths(paths, libraryId, onProgress);
   return { paths, items };
 }
 
 export async function pickTauriArchivesAndScan(
-  libraryId = DEFAULT_LIBRARY_ID
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
 ): Promise<{ paths: string[]; items: MangaItem[] }> {
   const { open } = await import('@tauri-apps/plugin-dialog');
   const selected = await open({
@@ -611,6 +931,6 @@ export async function pickTauriArchivesAndScan(
   });
   if (!selected) return { paths: [], items: [] };
   const paths = Array.isArray(selected) ? selected : [selected];
-  const items = await scanTauriPaths(paths, libraryId);
+  const items = await scanTauriPaths(paths, libraryId, onProgress);
   return { paths, items };
 }

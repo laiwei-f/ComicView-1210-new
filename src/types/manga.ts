@@ -52,6 +52,8 @@ export interface ReaderSettings {
   direction: ReadingDirection;
   fitMode: FitMode;
   zoom: number;
+  webtoonWidth: number;
+  doublePageGap: number;
   coverOffset: boolean;
   bgColor: ReaderBg;
 }

@@ -26,6 +26,8 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   direction: 'rtl',
   fitMode: 'contain',
   zoom: 100,
+  webtoonWidth: 860,
+  doublePageGap: 0,
   coverOffset: true,
   bgColor: 'dark',
 };
@@ -119,7 +121,15 @@ export function loadReaderSettings(): ReaderSettings {
     const bg = parsed.bgColor === 'dark' || parsed.bgColor === 'paper' || parsed.bgColor === 'mist'
       ? parsed.bgColor
       : 'dark';
-    return { ...DEFAULT_READER_SETTINGS, ...parsed, bgColor: bg };
+    const rawW = Number(parsed.webtoonWidth);
+    const webtoonWidth = Number.isFinite(rawW)
+      ? Math.min(1600, Math.max(360, rawW))
+      : DEFAULT_READER_SETTINGS.webtoonWidth;
+    const rawGap = Number(parsed.doublePageGap);
+    const doublePageGap = Number.isFinite(rawGap)
+      ? Math.min(64, Math.max(0, rawGap))
+      : DEFAULT_READER_SETTINGS.doublePageGap;
+    return { ...DEFAULT_READER_SETTINGS, ...parsed, bgColor: bg, webtoonWidth, doublePageGap };
   } catch {
     return DEFAULT_READER_SETTINGS;
   }

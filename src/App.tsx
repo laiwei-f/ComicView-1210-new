@@ -138,6 +138,11 @@ export default function App() {
   const [readingItemId, setReadingItemId] = useState<string | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    done: number;
+    total: number;
+    name: string;
+  } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -257,8 +262,11 @@ export default function App() {
             const paths = payload.paths || [];
             if (paths.length === 0) return;
             setIsImporting(true);
+            setImportProgress(null);
             try {
-              const items = await scanTauriPaths(paths, activeLibRef.current);
+              const items = await scanTauriPaths(paths, activeLibRef.current, (done, total, name) => {
+                setImportProgress({ done, total, name });
+              });
               if (items.length > 0) {
                 mergeLocalItems(items);
                 showToast(`已拖放导入 ${items.length} 部漫画（封面已压缩至 WebP）`);
@@ -270,6 +278,7 @@ export default function App() {
               showToast('解析拖放路径失败');
             } finally {
               setIsImporting(false);
+              setImportProgress(null);
             }
           }
         });
@@ -772,10 +781,15 @@ export default function App() {
 
   // Import Folder into active library
   const handleImportFolder = async () => {
+    const onProg = (done: number, total: number, name: string) => {
+      setImportProgress({ done, total, name });
+    };
+
     if (isTauriEnv()) {
       setIsImporting(true);
+      setImportProgress(null);
       try {
-        const { paths, items } = await pickTauriFolderAndScan(activeLibraryId);
+        const { paths, items } = await pickTauriFolderAndScan(activeLibraryId, onProg);
         if (items.length > 0) {
           mergeLocalItems(items);
           showToast(`已扫描导入 ${items.length} 部漫画，封面已压缩为数十KB WebP`);
@@ -787,6 +801,7 @@ export default function App() {
         showToast('读取本地文件夹失败');
       } finally {
         setIsImporting(false);
+        setImportProgress(null);
       }
       return;
     }
@@ -796,7 +811,8 @@ export default function App() {
         // @ts-expect-error showDirectoryPicker supported in Chromium
         const dirHandle: FileSystemDirectoryHandle = await window.showDirectoryPicker({ mode: 'read' });
         setIsImporting(true);
-        const items = await scanDirectoryHandle(dirHandle, activeLibraryId);
+        setImportProgress(null);
+        const items = await scanDirectoryHandle(dirHandle, activeLibraryId, onProg);
         if (items.length > 0) {
           mergeLocalItems(items);
           showToast(`成功导入 ${items.length} 部本地漫画，封面已压缩为 WebP`);
@@ -804,9 +820,11 @@ export default function App() {
           showToast('未在该目录中找到图片或 ZIP/CBZ 压缩包');
         }
         setIsImporting(false);
+        setImportProgress(null);
         return;
       } catch (err) {
         setIsImporting(false);
+        setImportProgress(null);
         if (err instanceof DOMException && err.name === 'AbortError') return;
       }
     }
@@ -818,8 +836,11 @@ export default function App() {
   const handleImportArchives = async () => {
     if (isTauriEnv()) {
       setIsImporting(true);
+      setImportProgress(null);
       try {
-        const { paths, items } = await pickTauriArchivesAndScan(activeLibraryId);
+        const { paths, items } = await pickTauriArchivesAndScan(activeLibraryId, (done, total, name) => {
+          setImportProgress({ done, total, name });
+        });
         if (items.length > 0) {
           mergeLocalItems(items);
           showToast(`成功导入 ${items.length} 部压缩包漫画，封面已压缩为 WebP`);
@@ -831,6 +852,7 @@ export default function App() {
         showToast('读取压缩包失败');
       } finally {
         setIsImporting(false);
+        setImportProgress(null);
       }
       return;
     }
@@ -842,8 +864,11 @@ export default function App() {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     setIsImporting(true);
+    setImportProgress(null);
     try {
-      const items = await scanBrowserFileList(files, activeLibraryId);
+      const items = await scanBrowserFileList(files, activeLibraryId, (done, total, name) => {
+        setImportProgress({ done, total, name });
+      });
       if (items.length > 0) {
         mergeLocalItems(items);
         showToast(`成功导入 ${items.length} 部本地漫画，封面已压缩为 WebP`);
@@ -855,6 +880,7 @@ export default function App() {
       showToast('导入文件时发生错误');
     } finally {
       setIsImporting(false);
+      setImportProgress(null);
       e.target.value = '';
     }
   };
@@ -877,8 +903,11 @@ export default function App() {
     if (!e.dataTransfer) return;
 
     setIsImporting(true);
+    setImportProgress(null);
     try {
-      const items = await scanDroppedItems(e.dataTransfer, activeLibraryId);
+      const items = await scanDroppedItems(e.dataTransfer, activeLibraryId, (done, total, name) => {
+        setImportProgress({ done, total, name });
+      });
       if (items.length > 0) {
         mergeLocalItems(items);
         showToast(`通过拖放成功导入 ${items.length} 部漫画`);
@@ -890,6 +919,7 @@ export default function App() {
       showToast('解析拖放内容失败');
     } finally {
       setIsImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -1815,7 +1845,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Toast Notification */}
+      {/* Toast & Live Import Progress Notification */}
       {(toastMsg || isImporting) && (
         <div
           style={{
@@ -1823,9 +1853,41 @@ export default function App() {
             borderColor: theme.borderColor,
             color: theme.textPrimary,
           }}
-          className="fixed bottom-5 right-5 z-40 rounded-xl border backdrop-blur-md px-4 py-2.5 text-xs font-medium shadow-xl"
+          className="fixed bottom-5 right-5 z-40 max-w-xs rounded-xl border backdrop-blur-md px-4 py-2.5 text-xs font-medium shadow-xl"
         >
-          {isImporting ? '正在扫描并压缩 WebP 封面...' : toastMsg}
+          {isImporting ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <span>
+                  {importProgress && importProgress.total > 0
+                    ? `正在并发导入 (${importProgress.done}/${importProgress.total})`
+                    : '正在快速扫描文件目录...'}
+                </span>
+                {importProgress && importProgress.total > 0 && (
+                  <span className="font-mono-tabular text-[#6E5BFF]">
+                    {Math.round((importProgress.done / importProgress.total) * 100)}%
+                  </span>
+                )}
+              </div>
+              {importProgress && importProgress.name && (
+                <div style={{ color: theme.textMuted }} className="truncate text-[11px]">
+                  {importProgress.name}
+                </div>
+              )}
+              {importProgress && importProgress.total > 0 && (
+                <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-[#5B46F6] transition-all duration-150"
+                    style={{
+                      width: `${Math.max(4, Math.round((importProgress.done / importProgress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            toastMsg
+          )}
         </div>
       )}
 

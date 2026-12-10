@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Cloud,
   Columns2,
+  Eye,
   GalleryThumbnails,
   Maximize2,
   Minimize2,
@@ -42,6 +43,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     Math.max(0, Math.min(item.lastReadPage || 0, Math.max(0, item.pageCount - 1)))
   );
   const [resolvedUrls, setResolvedUrls] = useState<Record<number, string>>({});
+  const [pageDims, setPageDims] = useState<Record<number, { width: number; height: number }>>({});
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight - 110 : 720,
+  });
   const [showHud, setShowHud] = useState(true);
   const [showThumbs, setShowThumbs] = useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
@@ -52,10 +58,14 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const progressTrackRef = useRef<HTMLDivElement | null>(null);
   const webtoonRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const wheelLockRef = useRef<number>(0);
+  const programmaticScrollUntilRef = useRef<number>(0);
+  const hasScrolledInitialWebtoonRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoadingList(true);
+    setPageDims({});
+    hasScrolledInitialWebtoonRef.current = false;
     item
       .loadPages()
       .then((list) => {
@@ -72,6 +82,28 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       cancelled = true;
     };
   }, [item]);
+
+  // Dynamically measure actual display viewport whenever window, fullscreen, HUD, or thumb strip changes
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      setViewportSize({
+        width: el.clientWidth,
+        height: el.clientHeight,
+      });
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, [showHud, showThumbs, isFullscreen, settings.readingMode]);
 
   const ensurePagesLoaded = useCallback(
     async (indices: number[]) => {
@@ -108,6 +140,73 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     }
   }, [currentPage, pages, settings.readingMode, ensurePagesLoaded]);
 
+  // Initial scroll restoration when entering webtoon mode
+  useEffect(() => {
+    if (settings.readingMode !== 'webtoon' || loadingList || pages.length === 0) return;
+    if (hasScrolledInitialWebtoonRef.current) return;
+    hasScrolledInitialWebtoonRef.current = true;
+    if (currentPage > 0 && webtoonRefs.current[currentPage]) {
+      programmaticScrollUntilRef.current = Date.now() + 500;
+      requestAnimationFrame(() => {
+        webtoonRefs.current[currentPage]?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      });
+    }
+  }, [settings.readingMode, loadingList, pages.length, currentPage]);
+
+  // Track continuous scroll position in webtoon mode to keep bottom LTR progress bar synced
+  useEffect(() => {
+    if (settings.readingMode !== 'webtoon') return;
+    const viewport = viewportRef.current;
+    if (!viewport || pages.length === 0) return;
+
+    let rafId = 0;
+    const detectVisiblePage = () => {
+      rafId = 0;
+      if (Date.now() < programmaticScrollUntilRef.current) return;
+
+      const { scrollTop, clientHeight, scrollHeight } = viewport;
+      if (scrollTop + clientHeight >= scrollHeight - 24) {
+        setCurrentPage(pages.length - 1);
+        return;
+      }
+
+      const probeY = scrollTop + clientHeight * 0.35;
+      let bestIndex = 0;
+      let bestDist = Infinity;
+
+      for (let i = 0; i < pages.length; i++) {
+        const el = webtoonRefs.current[i];
+        if (!el) continue;
+        const top = el.offsetTop;
+        const bottom = top + el.offsetHeight;
+        if (probeY >= top && probeY <= bottom) {
+          bestIndex = i;
+          bestDist = 0;
+          break;
+        }
+        const dist = Math.min(Math.abs(probeY - top), Math.abs(probeY - bottom));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIndex = i;
+        }
+      }
+
+      setCurrentPage((prev) => (prev !== bestIndex ? bestIndex : prev));
+    };
+
+    const handleScroll = () => {
+      if (!rafId) {
+        rafId = requestAnimationFrame(detectVisiblePage);
+      }
+    };
+
+    viewport.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      viewport.removeEventListener('scroll', handleScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [settings.readingMode, pages.length]);
+
   const spreadIndices = useMemo(() => {
     if (pages.length === 0) return [];
     if (settings.readingMode === 'single') return [currentPage];
@@ -125,7 +224,16 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       currentPage >= total - 1 ||
       (settings.readingMode === 'double' && spreadIndices.includes(total - 1));
     onProgressChange(item.id, currentPage, Boolean(item.isCompleted || reachesLastPage));
-  }, [item.id, item.pageCount, item.isCompleted, pages.length, currentPage, settings.readingMode, spreadIndices, onProgressChange]);
+  }, [
+    item.id,
+    item.pageCount,
+    item.isCompleted,
+    pages.length,
+    currentPage,
+    settings.readingMode,
+    spreadIndices,
+    onProgressChange,
+  ]);
 
   const stepSize = useMemo(() => {
     if (settings.readingMode !== 'double') return 1;
@@ -138,6 +246,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       const clamped = Math.max(0, Math.min(target, Math.max(0, pages.length - 1)));
       setCurrentPage(clamped);
       if (settings.readingMode === 'webtoon' && webtoonRefs.current[clamped]) {
+        programmaticScrollUntilRef.current = Date.now() + 650;
         webtoonRefs.current[clamped]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     },
@@ -159,12 +268,22 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   }, [currentPage, settings.readingMode, settings.coverOffset, pages.length, goToPage]);
 
   const handleFitScreen = useCallback(() => {
-    onUpdateSettings({
-      ...settings,
-      fitMode: 'contain',
-      zoom: 100,
-    });
-  }, [settings, onUpdateSettings]);
+    if (settings.readingMode === 'webtoon') {
+      const adaptiveW = Math.min(1400, Math.max(420, Math.round(viewportSize.width * 0.84)));
+      onUpdateSettings({
+        ...settings,
+        fitMode: 'contain',
+        zoom: 100,
+        webtoonWidth: adaptiveW,
+      });
+    } else {
+      onUpdateSettings({
+        ...settings,
+        fitMode: 'contain',
+        zoom: 100,
+      });
+    }
+  }, [settings, onUpdateSettings, viewportSize.width]);
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement && containerRef.current) {
@@ -186,10 +305,15 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       if (e.ctrlKey) {
         e.preventDefault();
         const delta = e.deltaY < 0 ? 10 : -10;
-        onUpdateSettings({
-          ...settings,
-          zoom: Math.min(250, Math.max(50, settings.zoom + delta)),
-        });
+        if (settings.readingMode === 'webtoon') {
+          const nextW = Math.min(1600, Math.max(360, settings.webtoonWidth + delta * 6));
+          onUpdateSettings({ ...settings, webtoonWidth: nextW });
+        } else {
+          onUpdateSettings({
+            ...settings,
+            zoom: Math.min(250, Math.max(40, settings.zoom + delta)),
+          });
+        }
         return;
       }
 
@@ -201,7 +325,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         const atTop = el.scrollTop <= 2;
         const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
         if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
-          return; // let user scroll zoomed tall image first
+          return;
         }
       }
 
@@ -235,10 +359,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         toggleFullscreen();
         return;
       }
+      const keyIsRtl = settings.readingMode !== 'webtoon' && settings.direction === 'rtl';
       if (e.key === 'ArrowRight') {
-        settings.direction === 'rtl' ? goPrev() : goNext();
+        keyIsRtl ? goPrev() : goNext();
       } else if (e.key === 'ArrowLeft') {
-        settings.direction === 'rtl' ? goNext() : goPrev();
+        keyIsRtl ? goNext() : goPrev();
       } else if (e.key === ' ' || e.key === 'PageDown') {
         if (settings.readingMode !== 'webtoon') {
           e.preventDefault();
@@ -256,17 +381,19 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [goNext, goPrev, onClose, settings.direction, settings.readingMode, toggleFullscreen]);
 
-  // Scrubbable direction-aware bottom progress bar
+  // Webtoon progress bar MUST progress strictly Left -> Right; Single/Double obeys reading direction
+  const barIsRtl = settings.readingMode !== 'webtoon' && settings.direction === 'rtl';
+
   const handleScrubPointer = useCallback(
     (clientX: number) => {
       if (!progressTrackRef.current || pages.length <= 1) return;
       const rect = progressTrackRef.current.getBoundingClientRect();
       const rawRatio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-      const ratio = settings.direction === 'rtl' ? 1 - rawRatio : rawRatio;
+      const ratio = barIsRtl ? 1 - rawRatio : rawRatio;
       const targetIndex = Math.round(ratio * (pages.length - 1));
       goToPage(targetIndex);
     },
-    [pages.length, settings.direction, goToPage]
+    [pages.length, barIsRtl, goToPage]
   );
 
   const bgClass: Record<ReaderBg, string> = {
@@ -275,282 +402,502 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     mist: 'bg-[#E3E7EE]',
   };
 
-  const imgStyleClass = useMemo(() => {
-    if (settings.fitMode === 'contain') {
-      return settings.readingMode === 'double'
-        ? 'max-h-[calc(100vh-8.5rem)] max-w-[47vw] w-auto h-auto object-contain'
-        : 'max-h-[calc(100vh-8.5rem)] max-w-[94vw] w-auto h-auto object-contain';
-    }
-    if (settings.fitMode === 'width') return 'w-full h-auto max-w-5xl';
-    if (settings.fitMode === 'height') return 'max-h-[calc(100vh-8.5rem)] w-auto max-w-full';
-    return 'w-auto h-auto max-w-none';
-  }, [settings.fitMode, settings.readingMode]);
+  const activeDoubleGap =
+    settings.readingMode === 'double' && spreadIndices.length > 1
+      ? Math.max(0, settings.doublePageGap ?? 0)
+      : 0;
+
+  // Compute dynamic display dimensions based on actual measured viewportSize, fitMode, zoom & natural image size
+  const getDynamicPageStyle = useCallback(
+    (idx: number): React.CSSProperties => {
+      const availW = Math.max(160, viewportSize.width);
+      const availH = Math.max(160, viewportSize.height);
+      const isDoubleSpread = settings.readingMode === 'double' && spreadIndices.length > 1;
+      const maxSlotW = isDoubleSpread
+        ? Math.max(80, Math.floor((availW - activeDoubleGap) / 2))
+        : availW;
+      const zoomFactor = settings.zoom / 100;
+      const dims = pageDims[idx];
+
+      if (!dims) {
+        if (settings.fitMode === 'contain' || settings.fitMode === 'height') {
+          return {
+            maxWidth: `${Math.floor(maxSlotW * zoomFactor)}px`,
+            maxHeight: `${Math.floor(availH * zoomFactor)}px`,
+            width: 'auto',
+            height: 'auto',
+            objectFit: 'contain',
+          };
+        }
+        if (settings.fitMode === 'width') {
+          return {
+            width: `${Math.floor(maxSlotW * zoomFactor)}px`,
+            height: 'auto',
+          };
+        }
+        return { width: 'auto', height: 'auto', maxWidth: 'none' };
+      }
+
+      const { width: natW, height: natH } = dims;
+      let baseScale = 1;
+
+      if (settings.fitMode === 'contain') {
+        baseScale = Math.min(maxSlotW / natW, availH / natH);
+      } else if (settings.fitMode === 'height') {
+        baseScale = availH / natH;
+      } else if (settings.fitMode === 'width') {
+        baseScale = maxSlotW / natW;
+      } else {
+        baseScale = 1;
+      }
+
+      const finalScale = baseScale * zoomFactor;
+      return {
+        width: `${Math.max(40, Math.floor(natW * finalScale))}px`,
+        height: `${Math.max(40, Math.floor(natH * finalScale))}px`,
+        maxWidth: 'none',
+        maxHeight: 'none',
+      };
+    },
+    [
+      viewportSize,
+      settings.readingMode,
+      settings.fitMode,
+      settings.zoom,
+      spreadIndices.length,
+      activeDoubleGap,
+      pageDims,
+    ]
+  );
+
+  const handleImageLoad = useCallback((idx: number, e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+    if (!natW || !natH) return;
+    setPageDims((prev) => {
+      const existing = prev[idx];
+      if (existing && existing.width === natW && existing.height === natH) return prev;
+      return { ...prev, [idx]: { width: natW, height: natH } };
+    });
+  }, []);
 
   const totalCount = pages.length || item.pageCount;
   const progressRatio = totalCount > 1 ? currentPage / (totalCount - 1) : 1;
   const progressPct = Math.round(progressRatio * 100);
   const isRtl = settings.direction === 'rtl';
   const activeBgMeta = getThemeConfig(settings.bgColor);
+  const webtoonDisplayWidth = Math.round(
+    Math.min(viewportSize.width, Math.max(320, settings.webtoonWidth * (settings.zoom / 100)))
+  );
 
   return (
     <div
       ref={containerRef}
       className={`fixed inset-0 z-50 flex flex-col ${bgClass[settings.bgColor] || bgClass.dark} select-none transition-colors duration-150`}
     >
-      {/* Top Reader Bar */}
-      <header
-        className={`z-30 flex items-center justify-between gap-4 border-b border-white/10 bg-[#0B0E18]/92 backdrop-blur-md px-4 py-2.5 transition-transform duration-150 ${
-          showHud ? 'translate-y-0' : '-translate-y-full'
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            返回画廊
-          </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold text-white">{item.title}</h2>
-              {(item.isCompleted || currentPage >= totalCount - 1) && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                  <CheckCircle2 className="h-3 w-3" />
-                  已看完
-                </span>
-              )}
+      {/* Floating Restore HUD Button when HUD is hidden */}
+      {!showHud && (
+        <button
+          type="button"
+          onClick={() => setShowHud(true)}
+          title="显示阅读器工具栏"
+          className="fixed right-4 top-4 z-40 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/70 backdrop-blur-md px-3 py-1.5 text-xs text-slate-200 hover:bg-[#5B46F6] hover:text-white transition-colors shadow-lg"
+        >
+          <Eye className="h-3.5 w-3.5" />
+          显示工具栏
+        </button>
+      )}
+
+      {/* Top Reader Bar (collapses completely when showHud is false so screen expands cleanly) */}
+      {showHud && (
+        <header className="z-30 flex items-center justify-between gap-3 border-b border-white/10 bg-[#0B0E18]/92 backdrop-blur-md px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              返回画廊
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-sm font-semibold text-white">{item.title}</h2>
+                {(item.isCompleted || currentPage >= totalCount - 1) && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    已看完
+                  </span>
+                )}
+              </div>
+              <p className="truncate text-xs text-slate-400">
+                {item.author} ·{' '}
+                <span className="font-mono-tabular">
+                  {currentPage + 1} / {totalCount}
+                </span>{' '}
+                · {settings.readingMode === 'webtoon' ? '条漫滚动' : '滚轮可翻页'}
+              </p>
             </div>
-            <p className="truncate text-xs text-slate-400">
-              {item.author} · <span className="font-mono-tabular">{currentPage + 1} / {totalCount}</span> · 滚轮可翻页
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Reading Mode Buttons */}
-          <div className="hidden md:flex items-center rounded-lg border border-white/10 bg-[#14192A] p-0.5">
-            <button
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, readingMode: 'single' })}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                settings.readingMode === 'single' ? 'bg-[#5B46F6] text-white' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Square className="h-3.5 w-3.5" />
-              单页
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, readingMode: 'double' })}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                settings.readingMode === 'double' ? 'bg-[#5B46F6] text-white' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              双页
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, readingMode: 'webtoon' })}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                settings.readingMode === 'webtoon' ? 'bg-[#5B46F6] text-white' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Rows3 className="h-3.5 w-3.5" />
-              条漫
-            </button>
           </div>
 
-          {/* Direction Toggle */}
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateSettings({
-                ...settings,
-                direction: settings.direction === 'rtl' ? 'ltr' : 'rtl',
-              })
-            }
-            className="inline-flex items-center rounded-lg border border-white/10 bg-[#14192A] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1D243B] whitespace-nowrap"
-            title="切换翻页方向与进度条递增方向"
-          >
-            {isRtl ? '右翻 ←' : '左翻 →'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Reading Mode Buttons */}
+            <div className="hidden md:flex items-center rounded-lg border border-white/10 bg-[#14192A] p-0.5">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, readingMode: 'single' })}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                  settings.readingMode === 'single' ? 'bg-[#5B46F6] text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Square className="h-3.5 w-3.5" />
+                单页
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, readingMode: 'double' })}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                  settings.readingMode === 'double' ? 'bg-[#5B46F6] text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" />
+                双页
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, readingMode: 'webtoon' })}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                  settings.readingMode === 'webtoon' ? 'bg-[#5B46F6] text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Rows3 className="h-3.5 w-3.5" />
+                条漫
+              </button>
+            </div>
 
-          {/* Zoom Controls + Fit Screen ("适应画面") */}
-          <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14192A] px-1.5 py-1">
-            <button
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, zoom: Math.max(50, settings.zoom - 15) })}
-              className="rounded p-1 text-slate-300 hover:bg-white/10 hover:text-white"
-              title="缩小"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span className="w-10 text-center font-mono-tabular text-xs text-slate-200">{settings.zoom}%</span>
-            <button
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, zoom: Math.min(250, settings.zoom + 15) })}
-              className="rounded p-1 text-slate-300 hover:bg-white/10 hover:text-white"
-              title="放大"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-            <span className="mx-0.5 h-3.5 w-px bg-white/15" />
-            <button
-              type="button"
-              onClick={handleFitScreen}
-              title="自适应当前屏幕画面（重置缩放并完整显示）"
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                settings.fitMode === 'contain' && settings.zoom === 100
-                  ? 'bg-[#5B46F6] text-white'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <Scan className="h-3 w-3" />
-              适应画面
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowThumbs((v) => !v)}
-            className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
-              showThumbs
-                ? 'border-[#5B46F6] bg-[#5B46F6]/25 text-indigo-200'
-                : 'border-white/10 bg-[#14192A] text-slate-200 hover:bg-[#1D243B]'
-            }`}
-          >
-            <GalleryThumbnails className="h-3.5 w-3.5" />
-            页面目录
-          </button>
-
-          {/* Single-click cycle reader background (暗夜黑 -> 暖纸白 -> 柔雾灰) */}
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateSettings({
-                ...settings,
-                bgColor: getNextThemeId(settings.bgColor),
-              })
-            }
-            title={`当前背景：${activeBgMeta.name}（点击切换）`}
-            className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
-          >
-            {settings.bgColor === 'dark' ? (
-              <Moon className="h-4 w-4" />
-            ) : settings.bgColor === 'paper' ? (
-              <Sun className="h-4 w-4 text-amber-300" />
+            {/* Webtoon Custom Width Slider OR Direction Toggle */}
+            {settings.readingMode === 'webtoon' ? (
+              <div className="hidden lg:flex items-center gap-2 rounded-lg border border-white/10 bg-[#14192A] px-2.5 py-1">
+                <span className="text-[11px] text-slate-400 whitespace-nowrap">页面宽度</span>
+                <input
+                  type="range"
+                  min={380}
+                  max={1600}
+                  step={20}
+                  value={settings.webtoonWidth}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      webtoonWidth: Number(e.target.value),
+                      zoom: 100,
+                    })
+                  }
+                  className="h-1.5 w-24 cursor-pointer accent-[#5B46F6]"
+                  title="自定义条漫页面宽度"
+                />
+                <span className="w-12 text-right font-mono-tabular text-[11px] font-medium text-slate-200">
+                  {settings.webtoonWidth}px
+                </span>
+              </div>
             ) : (
-              <Cloud className="h-4 w-4 text-slate-300" />
-            )}
-          </button>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowSettingsMenu((v) => !v)}
-              className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
-              title="阅读器设置"
-            >
-              <Settings2 className="h-4 w-4" />
-            </button>
-
-            {showSettingsMenu && (
-              <div className="absolute right-0 top-11 z-40 w-68 rounded-xl border border-[#28314A] bg-[#121624] p-4 shadow-2xl space-y-3.5">
-                <div>
-                  <span className="block text-xs font-medium text-slate-400">阅读模式</span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1">
-                    {(['single', 'double', 'webtoon'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => onUpdateSettings({ ...settings, readingMode: m })}
-                        className={`rounded py-1 text-xs font-medium ${
-                          settings.readingMode === m ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300'
-                        }`}
-                      >
-                        {m === 'single' ? '单页' : m === 'double' ? '双页' : '条漫'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="block text-xs font-medium text-slate-400">页面适配方式</span>
-                  <div className="mt-1.5 grid grid-cols-2 gap-1">
-                    {(
-                      [
-                        ['contain', '适应画面'],
-                        ['height', '适应高度'],
-                        ['width', '适应宽度'],
-                        ['original', '原始尺寸'],
-                      ] as const
-                    ).map(([f, label]) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => onUpdateSettings({ ...settings, fitMode: f })}
-                        className={`rounded py-1 text-xs font-medium ${
-                          settings.fitMode === f ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="block text-xs font-medium text-slate-400">阅读画布背景</span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        ['dark', '暗夜黑'],
-                        ['paper', '暖纸白'],
-                        ['mist', '柔雾灰'],
-                      ] as const
-                    ).map(([bg, label]) => (
-                      <button
-                        key={bg}
-                        type="button"
-                        onClick={() => onUpdateSettings({ ...settings, bgColor: bg })}
-                        className={`rounded py-1 text-xs font-medium ${
-                          settings.bgColor === bg ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      ...settings,
+                      direction: settings.direction === 'rtl' ? 'ltr' : 'rtl',
+                    })
+                  }
+                  className="inline-flex items-center rounded-lg border border-white/10 bg-[#14192A] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1D243B] whitespace-nowrap"
+                  title="切换翻页方向与进度条递增方向"
+                >
+                  {isRtl ? '右翻 ←' : '左翻 →'}
+                </button>
 
                 {settings.readingMode === 'double' && (
-                  <label className="flex items-center justify-between text-xs text-slate-300">
-                    <span>封面单独成页</span>
+                  <div className="hidden lg:flex items-center gap-2 rounded-lg border border-white/10 bg-[#14192A] px-2.5 py-1">
+                    <span className="text-[11px] text-slate-400 whitespace-nowrap">双页缝隙</span>
                     <input
-                      type="checkbox"
-                      checked={settings.coverOffset}
-                      onChange={(e) => onUpdateSettings({ ...settings, coverOffset: e.target.checked })}
-                      className="accent-[#5B46F6]"
+                      type="range"
+                      min={0}
+                      max={48}
+                      step={2}
+                      value={settings.doublePageGap}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          doublePageGap: Number(e.target.value),
+                        })
+                      }
+                      className="h-1.5 w-20 cursor-pointer accent-[#5B46F6]"
+                      title="自定义双页模式下两页之间的缝隙（最小为 0）"
                     />
-                  </label>
+                    <span className="w-9 text-right font-mono-tabular text-[11px] font-medium text-slate-200">
+                      {settings.doublePageGap}px
+                    </span>
+                  </div>
                 )}
               </div>
             )}
-          </div>
 
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
-            title="全屏阅读 (F)"
-          >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
-        </div>
-      </header>
+            {/* Zoom Controls + Dynamic Fit Screen ("适应画面") */}
+            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14192A] px-1.5 py-1">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, zoom: Math.max(40, settings.zoom - 15) })}
+                className="rounded p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+                title="缩小"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-10 text-center font-mono-tabular text-xs text-slate-200">{settings.zoom}%</span>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, zoom: Math.min(250, settings.zoom + 15) })}
+                className="rounded p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+                title="放大"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <span className="mx-0.5 h-3.5 w-px bg-white/15" />
+              <button
+                type="button"
+                onClick={handleFitScreen}
+                title="随当前实际显示窗口动态适应画面"
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  settings.fitMode === 'contain' && settings.zoom === 100
+                    ? 'bg-[#5B46F6] text-white'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Scan className="h-3 w-3" />
+                适应画面
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowThumbs((v) => !v)}
+              className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                showThumbs
+                  ? 'border-[#5B46F6] bg-[#5B46F6]/25 text-indigo-200'
+                  : 'border-white/10 bg-[#14192A] text-slate-200 hover:bg-[#1D243B]'
+              }`}
+            >
+              <GalleryThumbnails className="h-3.5 w-3.5" />
+              页面目录
+            </button>
+
+            {/* Single-click cycle reader background (暗夜黑 -> 暖纸白 -> 柔雾灰) */}
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  bgColor: getNextThemeId(settings.bgColor),
+                })
+              }
+              title={`当前背景：${activeBgMeta.name}（点击切换）`}
+              className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
+            >
+              {settings.bgColor === 'dark' ? (
+                <Moon className="h-4 w-4" />
+              ) : settings.bgColor === 'paper' ? (
+                <Sun className="h-4 w-4 text-amber-300" />
+              ) : (
+                <Cloud className="h-4 w-4 text-slate-300" />
+              )}
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowSettingsMenu((v) => !v)}
+                className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
+                title="阅读器设置"
+              >
+                <Settings2 className="h-4 w-4" />
+              </button>
+
+              {showSettingsMenu && (
+                <div className="absolute right-0 top-11 z-40 w-72 rounded-xl border border-[#28314A] bg-[#121624] p-4 shadow-2xl space-y-3.5">
+                  <div>
+                    <span className="block text-xs font-medium text-slate-400">阅读模式</span>
+                    <div className="mt-1.5 grid grid-cols-3 gap-1">
+                      {(['single', 'double', 'webtoon'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onUpdateSettings({ ...settings, readingMode: m })}
+                          className={`rounded py-1 text-xs font-medium ${
+                            settings.readingMode === m ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300'
+                          }`}
+                        >
+                          {m === 'single' ? '单页' : m === 'double' ? '双页' : '条漫'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {settings.readingMode === 'webtoon' ? (
+                    <div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-400">条漫页面宽度</span>
+                        <span className="font-mono-tabular text-indigo-300">{settings.webtoonWidth}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={380}
+                        max={1600}
+                        step={20}
+                        value={settings.webtoonWidth}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            ...settings,
+                            webtoonWidth: Number(e.target.value),
+                            zoom: 100,
+                          })
+                        }
+                        className="mt-2 h-1.5 w-full cursor-pointer accent-[#5B46F6]"
+                      />
+                      <div className="mt-2 grid grid-cols-4 gap-1">
+                        {[
+                          [640, '窄屏'],
+                          [860, '标准'],
+                          [1120, '宽屏'],
+                          [Math.min(1600, Math.max(420, Math.round(viewportSize.width - 32))), '铺满'],
+                        ].map(([w, label]) => (
+                          <button
+                            key={String(label)}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({ ...settings, webtoonWidth: Number(w), zoom: 100 })
+                            }
+                            className="rounded bg-[#1B2235] py-1 text-[11px] text-slate-300 hover:bg-[#27304A]"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <span className="block text-xs font-medium text-slate-400">页面适配方式</span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1">
+                        {(
+                          [
+                            ['contain', '适应画面'],
+                            ['height', '适应高度'],
+                            ['width', '适应宽度'],
+                            ['original', '原始尺寸'],
+                          ] as const
+                        ).map(([f, label]) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => onUpdateSettings({ ...settings, fitMode: f })}
+                            className={`rounded py-1 text-xs font-medium ${
+                              settings.fitMode === f ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <span className="block text-xs font-medium text-slate-400">阅读画布背景</span>
+                    <div className="mt-1.5 grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['dark', '暗夜黑'],
+                          ['paper', '暖纸白'],
+                          ['mist', '柔雾灰'],
+                        ] as const
+                      ).map(([bg, label]) => (
+                        <button
+                          key={bg}
+                          type="button"
+                          onClick={() => onUpdateSettings({ ...settings, bgColor: bg })}
+                          className={`rounded py-1 text-xs font-medium ${
+                            settings.bgColor === bg ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {settings.readingMode === 'double' && (
+                    <div className="space-y-2.5 pt-1 border-t border-white/10">
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-400">双页缝隙</span>
+                          <span className="font-mono-tabular text-indigo-300">{settings.doublePageGap}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={48}
+                          step={2}
+                          value={settings.doublePageGap}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              ...settings,
+                              doublePageGap: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1.5 h-1.5 w-full cursor-pointer accent-[#5B46F6]"
+                        />
+                        <div className="mt-1.5 grid grid-cols-4 gap-1">
+                          {[0, 6, 12, 24].map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => onUpdateSettings({ ...settings, doublePageGap: g })}
+                              className={`rounded py-1 font-mono-tabular text-[11px] ${
+                                settings.doublePageGap === g
+                                  ? 'bg-[#5B46F6] text-white'
+                                  : 'bg-[#1B2235] text-slate-300 hover:bg-[#27304A]'
+                              }`}
+                            >
+                              {g === 0 ? '0px无缝' : `${g}px`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="flex items-center justify-between text-xs text-slate-300">
+                        <span>封面单独成页</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.coverOffset}
+                          onChange={(e) => onUpdateSettings({ ...settings, coverOffset: e.target.checked })}
+                          className="accent-[#5B46F6]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="rounded-lg border border-white/10 bg-[#14192A] p-1.5 text-slate-200 hover:bg-[#1D243B]"
+              title="全屏阅读 (F)"
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Main Reader Viewport */}
       <div
@@ -568,8 +915,8 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
           </div>
         ) : settings.readingMode === 'webtoon' ? (
           <div
-            className="mx-auto flex flex-col items-center gap-2 py-4"
-            style={{ width: `${settings.zoom}%`, maxWidth: '100%' }}
+            className="mx-auto flex flex-col items-center gap-0 p-0"
+            style={{ width: `${webtoonDisplayWidth}px`, maxWidth: '100%' }}
             onClick={() => setShowHud((v) => !v)}
           >
             {pages.map((p) => {
@@ -583,18 +930,18 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                   ref={(el) => {
                     webtoonRefs.current[p.index] = el;
                   }}
-                  onMouseEnter={() => setCurrentPage(p.index)}
-                  className="flex w-full max-w-4xl justify-center"
+                  className="flex w-full justify-center m-0 p-0"
                 >
                   {url ? (
                     <img
                       src={url}
                       alt={p.name}
                       referrerPolicy="no-referrer"
-                      className="w-full h-auto shadow-lg"
+                      onLoad={(e) => handleImageLoad(p.index, e)}
+                      className="block w-full h-auto m-0 p-0 select-none"
                     />
                   ) : (
-                    <div className="flex h-96 w-full items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400">
+                    <div className="flex h-96 w-full items-center justify-center border-y border-white/10 bg-white/5 text-xs text-slate-400">
                       正在加载第 {p.index + 1} 页...
                     </div>
                   )}
@@ -603,24 +950,24 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             })}
           </div>
         ) : (
-          <div className="relative flex min-h-full w-full items-center justify-center p-4">
+          <div className="relative flex min-h-full min-w-full w-fit items-center justify-center p-0">
             {/* Click Left Zone */}
             <button
               type="button"
               aria-label={isRtl ? '下一页' : '上一页'}
               onClick={() => (isRtl ? goNext() : goPrev())}
-              className="absolute inset-y-0 left-0 z-10 w-1/3 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-start pl-4 transition-opacity"
+              className="fixed inset-y-16 left-0 z-10 w-1/4 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-start pl-4 transition-opacity pointer-events-auto"
             >
               <span className="rounded-full bg-black/60 p-2.5 text-white backdrop-blur-sm">
                 <ChevronLeft className="h-6 w-6" />
               </span>
             </button>
 
-            {/* Center Manga Spread / Page */}
+            {/* Center Manga Spread / Page — edge-to-edge dynamic sizing & customizable double gap */}
             <div
               onClick={() => setShowHud((v) => !v)}
-              className="z-0 flex items-center justify-center gap-1"
-              style={{ transform: `scale(${settings.zoom / 100})`, transformOrigin: 'center center' }}
+              className="z-0 flex items-center justify-center"
+              style={{ gap: `${activeDoubleGap}px` }}
             >
               {spreadIndices.map((idx) => {
                 const url = resolvedUrls[idx];
@@ -630,7 +977,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                     src={url}
                     alt={`Page ${idx + 1}`}
                     referrerPolicy="no-referrer"
-                    className={`${imgStyleClass} rounded shadow-2xl`}
+                    onLoad={(e) => handleImageLoad(idx, e)}
+                    style={getDynamicPageStyle(idx)}
+                    className="block shrink-0 shadow-2xl transition-[width,height] duration-150 ease-out"
                   />
                 ) : (
                   <div
@@ -648,7 +997,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               type="button"
               aria-label={isRtl ? '上一页' : '下一页'}
               onClick={() => (isRtl ? goPrev() : goNext())}
-              className="absolute inset-y-0 right-0 z-10 w-1/3 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-end pr-4 transition-opacity"
+              className="fixed inset-y-16 right-0 z-10 w-1/4 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-end pr-4 transition-opacity pointer-events-auto"
             >
               <span className="rounded-full bg-black/60 p-2.5 text-white backdrop-blur-sm">
                 <ChevronRight className="h-6 w-6" />
@@ -659,9 +1008,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       </div>
 
       {/* Optional Page Directory Strip */}
-      {showThumbs && pages.length > 0 && (
+      {showHud && showThumbs && pages.length > 0 && (
         <div className="z-30 border-t border-white/10 bg-[#0B0E18]/95 px-4 py-2.5">
-          <div className={`flex gap-2 overflow-x-auto pb-1 ${isRtl ? 'flex-row-reverse' : ''}`}>
+          <div className={`flex gap-2 overflow-x-auto pb-1 ${barIsRtl ? 'flex-row-reverse' : ''}`}>
             {pages.map((p) => {
               const active = p.index === currentPage;
               return (
@@ -683,95 +1032,99 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         </div>
       )}
 
-      {/* Bottom Direction-Aware Scrubber Bar */}
-      <footer
-        className={`z-30 flex items-center gap-3 border-t border-white/10 bg-[#0B0E18]/92 backdrop-blur-md px-4 py-2.5 transition-transform duration-150 ${
-          showHud ? 'translate-y-0' : 'translate-y-full'
-        }`}
-      >
-        {isRtl ? (
-          <button
-            type="button"
-            onClick={goNext}
-            disabled={currentPage >= pages.length - 1}
-            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
-          >
-            ← 下一页
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={goPrev}
-            disabled={currentPage <= 0}
-            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
-          >
-            ← 上一页
-          </button>
-        )}
+      {/* Bottom Scrubber Bar (Webtoon mode is always Left-to-Right; Single/Double follows reading direction) */}
+      {showHud && (
+        <footer className="z-30 flex items-center gap-3 border-t border-white/10 bg-[#0B0E18]/92 backdrop-blur-md px-4 py-2.5">
+          {barIsRtl ? (
+            <button
+              type="button"
+              onClick={goNext}
+              disabled={currentPage >= pages.length - 1}
+              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+            >
+              ← 下一页
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={goPrev}
+              disabled={currentPage <= 0}
+              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+            >
+              ← 上一页
+            </button>
+          )}
 
-        <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
-          {isRtl ? `终点 P${totalCount}` : 'P1'}
-        </span>
+          <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+            {barIsRtl ? `终点 P${totalCount}` : 'P1'}
+          </span>
 
-        {/* Custom RTL/LTR Visual Scrubbing Track */}
-        <div
-          ref={progressTrackRef}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            handleScrubPointer(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (e.buttons === 1) handleScrubPointer(e.clientX);
-          }}
-          className="relative flex h-6 flex-1 cursor-pointer items-center"
-          title={isRtl ? '右翻递增进度条（从右向左推进）' : '左翻递增进度条（从左向右推进）'}
-        >
-          <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/15">
+          {/* Custom Visual Scrubbing Track */}
+          <div
+            ref={progressTrackRef}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              handleScrubPointer(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons === 1) handleScrubPointer(e.clientX);
+            }}
+            className="relative flex h-6 flex-1 cursor-pointer items-center"
+            title={
+              settings.readingMode === 'webtoon'
+                ? '条漫阅读进度条（从左向右递增）'
+                : barIsRtl
+                ? '右翻递增进度条（从右向左推进）'
+                : '左翻递增进度条（从左向右推进）'
+            }
+          >
+            <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/15">
+              <div
+                className={`absolute inset-y-0 rounded-full bg-[#6C56FF] transition-all duration-100 ${
+                  barIsRtl ? 'right-0' : 'left-0'
+                }`}
+                style={{ width: `${Math.max(2, progressPct)}%` }}
+              />
+            </div>
             <div
-              className={`absolute inset-y-0 rounded-full bg-[#6C56FF] transition-all duration-100 ${
-                isRtl ? 'right-0' : 'left-0'
-              }`}
-              style={{ width: `${Math.max(2, progressPct)}%` }}
+              className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full border-2 border-white bg-[#6C56FF] shadow"
+              style={
+                barIsRtl
+                  ? { right: `calc(${progressPct}% - 8px)` }
+                  : { left: `calc(${progressPct}% - 8px)` }
+              }
             />
           </div>
-          <div
-            className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full border-2 border-white bg-[#6C56FF] shadow"
-            style={
-              isRtl
-                ? { right: `calc(${progressPct}% - 8px)` }
-                : { left: `calc(${progressPct}% - 8px)` }
-            }
-          />
-        </div>
 
-        <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
-          {isRtl ? '起点 P1' : `P${totalCount}`}
-        </span>
+          <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+            {barIsRtl ? '起点 P1' : `P${totalCount}`}
+          </span>
 
-        <span className="font-mono-tabular text-xs font-semibold text-slate-200 whitespace-nowrap">
-          {currentPage + 1} / {totalCount}
-        </span>
+          <span className="font-mono-tabular text-xs font-semibold text-slate-200 whitespace-nowrap">
+            {currentPage + 1} / {totalCount}
+          </span>
 
-        {isRtl ? (
-          <button
-            type="button"
-            onClick={goPrev}
-            disabled={currentPage <= 0}
-            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
-          >
-            上一页 →
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={goNext}
-            disabled={currentPage >= pages.length - 1}
-            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
-          >
-            下一页 →
-          </button>
-        )}
-      </footer>
+          {barIsRtl ? (
+            <button
+              type="button"
+              onClick={goPrev}
+              disabled={currentPage <= 0}
+              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+            >
+              上一页 →
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={goNext}
+              disabled={currentPage >= pages.length - 1}
+              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+            >
+              下一页 →
+            </button>
+          )}
+        </footer>
+      )}
     </div>
   );
 };

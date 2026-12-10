@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tauri::ipc::Response;
@@ -77,90 +77,118 @@ fn ensure_data_dirs() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn save_manga_data_json(records_json: String) -> Result<String, String> {
-    let data_dir = resolve_exe_data_dir()?;
-    fs::create_dir_all(&data_dir).map_err(|e| format!("Failed creating data dir: {}", e))?;
-    let json_path = data_dir.join("manga_library.json");
-    fs::write(&json_path, records_json.as_bytes())
-        .map_err(|e| format!("Failed writing manga_library.json: {}", e))?;
-    Ok(json_path.to_string_lossy().to_string())
+async fn save_manga_data_json(records_json: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = resolve_exe_data_dir()?;
+        fs::create_dir_all(&data_dir).map_err(|e| format!("Failed creating data dir: {}", e))?;
+        let json_path = data_dir.join("manga_library.json");
+        fs::write(&json_path, records_json.as_bytes())
+            .map_err(|e| format!("Failed writing manga_library.json: {}", e))?;
+        Ok(json_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
-fn load_manga_data_json() -> Result<Option<String>, String> {
-    let data_dir = resolve_exe_data_dir()?;
-    let json_path = data_dir.join("manga_library.json");
-    if !json_path.exists() {
-        return Ok(None);
-    }
-    let content =
-        fs::read_to_string(&json_path).map_err(|e| format!("Failed reading manga_library.json: {}", e))?;
-    Ok(Some(content))
+async fn load_manga_data_json() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = resolve_exe_data_dir()?;
+        let json_path = data_dir.join("manga_library.json");
+        if !json_path.exists() {
+            return Ok(None);
+        }
+        let content = fs::read_to_string(&json_path)
+            .map_err(|e| format!("Failed reading manga_library.json: {}", e))?;
+        Ok(Some(content))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
-fn save_cover_webp(cover_filename: String, webp_bytes: Vec<u8>) -> Result<String, String> {
-    let safe_name = sanitize_safe_filename(&cover_filename)?;
-    let covers_dir = resolve_exe_data_dir()?.join("covers");
-    fs::create_dir_all(&covers_dir).map_err(|e| format!("Failed creating covers dir: {}", e))?;
-    let cover_path = covers_dir.join(safe_name);
-    fs::write(&cover_path, &webp_bytes).map_err(|e| format!("Failed writing cover webp: {}", e))?;
-    Ok(cover_path.to_string_lossy().to_string())
+async fn save_cover_webp(cover_filename: String, webp_bytes: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_name = sanitize_safe_filename(&cover_filename)?;
+        let covers_dir = resolve_exe_data_dir()?.join("covers");
+        fs::create_dir_all(&covers_dir).map_err(|e| format!("Failed creating covers dir: {}", e))?;
+        let cover_path = covers_dir.join(safe_name);
+        fs::write(&cover_path, &webp_bytes)
+            .map_err(|e| format!("Failed writing cover webp: {}", e))?;
+        Ok(cover_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
-fn read_cover_webp(cover_filename: String) -> Result<Response, String> {
-    let safe_name = sanitize_safe_filename(&cover_filename)?;
-    let cover_path = resolve_exe_data_dir()?.join("covers").join(safe_name);
-    let bytes = fs::read(&cover_path).map_err(|e| format!("Failed reading cover webp: {}", e))?;
-    Ok(Response::new(bytes))
+async fn read_cover_webp(cover_filename: String) -> Result<Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_name = sanitize_safe_filename(&cover_filename)?;
+        let cover_path = resolve_exe_data_dir()?.join("covers").join(safe_name);
+        let bytes = fs::read(&cover_path).map_err(|e| format!("Failed reading cover webp: {}", e))?;
+        Ok(Response::new(bytes))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
-fn delete_cover_webp(cover_filename: String) -> Result<(), String> {
-    let safe_name = sanitize_safe_filename(&cover_filename)?;
-    let cover_path = resolve_exe_data_dir()?.join("covers").join(safe_name);
-    if cover_path.exists() {
-        fs::remove_file(&cover_path).map_err(|e| format!("Failed deleting cover webp: {}", e))?;
-    }
-    Ok(())
+async fn delete_cover_webp(cover_filename: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_name = sanitize_safe_filename(&cover_filename)?;
+        let cover_path = resolve_exe_data_dir()?.join("covers").join(safe_name);
+        if cover_path.exists() {
+            fs::remove_file(&cover_path).map_err(|e| format!("Failed deleting cover webp: {}", e))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
-fn clear_all_data_dir() -> Result<(), String> {
-    let data_dir = resolve_exe_data_dir()?;
-    let json_path = data_dir.join("manga_library.json");
-    if json_path.exists() {
-        let _ = fs::remove_file(&json_path);
-    }
-    let covers_dir = data_dir.join("covers");
-    if covers_dir.exists() {
-        let _ = fs::remove_dir_all(&covers_dir);
-    }
-    fs::create_dir_all(&covers_dir).map_err(|e| format!("Failed recreating data/covers: {}", e))?;
-    Ok(())
+async fn clear_all_data_dir() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = resolve_exe_data_dir()?;
+        let json_path = data_dir.join("manga_library.json");
+        if json_path.exists() {
+            let _ = fs::remove_file(&json_path);
+        }
+        let covers_dir = data_dir.join("covers");
+        if covers_dir.exists() {
+            let _ = fs::remove_dir_all(&covers_dir);
+        }
+        fs::create_dir_all(&covers_dir)
+            .map_err(|e| format!("Failed recreating data/covers: {}", e))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 #[tauri::command]
-fn write_export_zip(dest_path: String, zip_bytes: Vec<u8>) -> Result<(), String> {
-    fs::write(&dest_path, &zip_bytes).map_err(|e| format!("Failed exporting zip: {}", e))
+async fn write_export_zip(dest_path: String, zip_bytes: Vec<u8>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::write(&dest_path, &zip_bytes).map_err(|e| format!("Failed exporting zip: {}", e))
+    })
+    .await
+    .map_err(|e| format!("Task failed: {}", e))?
 }
 
 fn scan_archive_internal(archive_path: &Path) -> Option<DiscoveredMangaEntry> {
     let file = File::open(archive_path).ok()?;
-    let mut archive = ZipArchive::new(file).ok()?;
+    let reader = BufReader::new(file);
+    let archive = ZipArchive::new(reader).ok()?;
     let mut pages = Vec::new();
 
-    for i in 0..archive.len() {
-        if let Ok(entry) = archive.by_index(i) {
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry.name().to_string();
-            let base = name.rsplit('/').next().unwrap_or(&name);
-            if !is_hidden_or_junk(&name) && !base.starts_with('.') && is_image_ext(base) {
-                pages.push(name);
-            }
+    for name in archive.file_names() {
+        if name.ends_with('/') {
+            continue;
+        }
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if !is_hidden_or_junk(name) && !base.starts_with('.') && is_image_ext(base) {
+            pages.push(name.to_string());
         }
     }
 
@@ -184,25 +212,24 @@ fn scan_archive_internal(archive_path: &Path) -> Option<DiscoveredMangaEntry> {
     })
 }
 
-#[tauri::command]
-fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, String> {
+fn scan_manga_path_blocking(path: String) -> Result<Vec<DiscoveredMangaEntry>, String> {
     let root = PathBuf::from(&path);
     if !root.exists() {
         return Err(format!("Path does not exist: {}", path));
     }
 
-    let mut results = Vec::new();
-
     if root.is_file() {
+        let mut single = Vec::new();
         if is_archive_ext(&path) {
             if let Some(entry) = scan_archive_internal(&root) {
-                results.push(entry);
+                single.push(entry);
             }
         }
-        return Ok(results);
+        return Ok(single);
     }
 
     let mut folder_images: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    let mut archive_paths: Vec<PathBuf> = Vec::new();
 
     for entry in WalkDir::new(&root)
         .follow_links(true)
@@ -224,10 +251,39 @@ fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, String> {
                         .push(file_name);
                 }
             } else if is_archive_ext(&file_name) {
-                if let Some(arch) = scan_archive_internal(p) {
-                    results.push(arch);
-                }
+                archive_paths.push(p.to_path_buf());
             }
+        }
+    }
+
+    let mut results = Vec::new();
+
+    // Parallelize archive central directory scanning across up to 6 worker threads
+    if !archive_paths.is_empty() {
+        let worker_count = archive_paths.len().min(6);
+        let chunk_size = (archive_paths.len() + worker_count - 1) / worker_count;
+        let partial_batches: Vec<Vec<DiscoveredMangaEntry>> = std::thread::scope(|s| {
+            let handles: Vec<_> = archive_paths
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut batch = Vec::with_capacity(chunk.len());
+                        for p in chunk {
+                            if let Some(entry) = scan_archive_internal(p) {
+                                batch.push(entry);
+                            }
+                        }
+                        batch
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect()
+        });
+        for batch in partial_batches {
+            results.extend(batch);
         }
     }
 
@@ -255,31 +311,49 @@ fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, String> {
 }
 
 #[tauri::command]
-fn read_manga_page(source_type: String, base_path: String, entry_path: String) -> Result<Response, String> {
-    if source_type == "folder" {
-        let rel = Path::new(&entry_path);
-        for comp in rel.components() {
-            if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
-                return Err("Invalid entry path".to_string());
+async fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_manga_path_blocking(path))
+        .await
+        .map_err(|e| format!("Scan task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn read_manga_page(
+    source_type: String,
+    base_path: String,
+    entry_path: String,
+) -> Result<Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if source_type == "folder" {
+            let rel = Path::new(&entry_path);
+            for comp in rel.components() {
+                if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+                    return Err("Invalid entry path".to_string());
+                }
             }
+            let full_path = Path::new(&base_path).join(rel);
+            let bytes = fs::read(&full_path).map_err(|e| format!("Read error: {}", e))?;
+            return Ok(Response::new(bytes));
         }
-        let full_path = Path::new(&base_path).join(rel);
-        let bytes = fs::read(&full_path).map_err(|e| format!("Read error: {}", e))?;
-        return Ok(Response::new(bytes));
-    }
 
-    if source_type == "archive" {
-        let file = File::open(&base_path).map_err(|e| format!("Open archive error: {}", e))?;
-        let mut archive = ZipArchive::new(file).map_err(|e| format!("Zip parse error: {}", e))?;
-        let mut entry = archive
-            .by_name(&entry_path)
-            .map_err(|e| format!("Entry not found: {}", e))?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf).map_err(|e| format!("Read entry error: {}", e))?;
-        return Ok(Response::new(buf));
-    }
+        if source_type == "archive" {
+            let file = File::open(&base_path).map_err(|e| format!("Open archive error: {}", e))?;
+            let reader = BufReader::new(file);
+            let mut archive = ZipArchive::new(reader).map_err(|e| format!("Zip parse error: {}", e))?;
+            let mut entry = archive
+                .by_name(&entry_path)
+                .map_err(|e| format!("Entry not found: {}", e))?;
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Read entry error: {}", e))?;
+            return Ok(Response::new(buf));
+        }
 
-    Err("Unsupported source type".to_string())
+        Err("Unsupported source type".to_string())
+    })
+    .await
+    .map_err(|e| format!("Read page task failed: {}", e))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
