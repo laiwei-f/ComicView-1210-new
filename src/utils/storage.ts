@@ -16,6 +16,7 @@ const KEYS = {
   DELETED_IDS: 'mangafilterpro_deleted_ids_v1',
   APP_THEME: 'mangafilterpro_theme_v2',
   CARD_WIDTH: 'mangafilterpro_card_width_v1',
+  GALLERY_PAGE_SIZE: 'mangafilterpro_page_size_v1',
   NEXT_ADDED_ORDER: 'mangafilterpro_next_order_v1',
   LIBRARIES: 'mangafilterpro_libraries_v1',
   ACTIVE_LIBRARY_ID: 'mangafilterpro_active_library_v1',
@@ -278,6 +279,33 @@ export function saveCardWidth(width: number): void {
   if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.CARD_WIDTH, String(width));
+  } catch {
+    // ignore
+  }
+}
+
+export const DEFAULT_GALLERY_PAGE_SIZE = 24;
+
+export function normalizeGalleryPageSize(raw: number | undefined): number {
+  const allowed = [24, 48, 96, 160];
+  if (typeof raw === 'number' && allowed.includes(raw)) return raw;
+  return DEFAULT_GALLERY_PAGE_SIZE;
+}
+
+export function loadGalleryPageSize(): number {
+  if (isDesktopTauri()) return DEFAULT_GALLERY_PAGE_SIZE;
+  try {
+    const raw = localStorage.getItem(KEYS.GALLERY_PAGE_SIZE);
+    return normalizeGalleryPageSize(raw ? Number(raw) : undefined);
+  } catch {
+    return DEFAULT_GALLERY_PAGE_SIZE;
+  }
+}
+
+export function saveGalleryPageSize(size: number): void {
+  if (isDesktopTauri()) return;
+  try {
+    localStorage.setItem(KEYS.GALLERY_PAGE_SIZE, String(normalizeGalleryPageSize(size)));
   } catch {
     // ignore
   }

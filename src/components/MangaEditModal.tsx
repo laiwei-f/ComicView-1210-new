@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Save, X } from 'lucide-react';
+import { FolderOpen, Plus, Save, X } from 'lucide-react';
 import { GalleryLibrary, MangaItem, MangaUserOverride } from '../types/manga';
 
 interface MangaEditModalProps {
@@ -7,6 +7,7 @@ interface MangaEditModalProps {
   libraries: GalleryLibrary[];
   onClose: () => void;
   onSave: (id: string, patch: MangaUserOverride) => void;
+  onOpenLocalFolder?: (item: MangaItem) => void;
 }
 
 export const MangaEditModal: React.FC<MangaEditModalProps> = ({
@@ -14,6 +15,7 @@ export const MangaEditModal: React.FC<MangaEditModalProps> = ({
   libraries,
   onClose,
   onSave,
+  onOpenLocalFolder,
 }) => {
   const [title, setTitle] = useState(item?.title || '');
   const [author, setAuthor] = useState(item?.author || '');
@@ -60,23 +62,51 @@ export const MangaEditModal: React.FC<MangaEditModalProps> = ({
           style={{ borderColor: 'var(--app-divider)' }}
           className="flex items-center justify-between border-b px-5 py-4"
         >
-          <div>
+          <div className="min-w-0 pr-3">
             <h3 className="text-base font-semibold">编辑作品元数据与标签</h3>
             <p style={{ color: 'var(--app-text-muted)' }} className="mt-0.5 font-mono-tabular text-xs">
               {item.code} · {item.pageCount}P
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{ color: 'var(--app-text-muted)' }}
-            className="rounded-lg p-1.5 hover:bg-black/10"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {item.sourceType !== 'demo' && onOpenLocalFolder && (
+              <button
+                type="button"
+                onClick={() => onOpenLocalFolder(item)}
+                title={item.sourcePath}
+                style={{
+                  backgroundColor: 'var(--app-elevated)',
+                  borderColor: 'var(--app-border)',
+                  color: 'var(--app-text-secondary)',
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium hover:border-amber-500/60 hover:text-amber-500"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                打开所在文件夹
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              style={{ color: 'var(--app-text-muted)' }}
+              className="rounded-lg p-1.5 hover:bg-black/10"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
+          {item.sourceType !== 'demo' && item.sourcePath && (
+            <div
+              style={{ backgroundColor: 'var(--app-input)', borderColor: 'var(--app-border)' }}
+              className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
+            >
+              <span style={{ color: 'var(--app-text-muted)' }} className="truncate font-mono" title={item.sourcePath}>
+                路径：{item.sourcePath}
+              </span>
+            </div>
+          )}
           <div>
             <label style={{ color: 'var(--app-text-secondary)' }} className="block text-xs font-medium">
               作品标题

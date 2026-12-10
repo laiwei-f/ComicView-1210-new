@@ -7,6 +7,7 @@ import {
   Cloud,
   Columns2,
   Eye,
+  FolderOpen,
   GalleryThumbnails,
   Maximize2,
   Minimize2,
@@ -29,6 +30,7 @@ interface MangaReaderProps {
   settings: ReaderSettings;
   onUpdateSettings: (next: ReaderSettings) => void;
   onProgressChange: (id: string, pageIndex: number, isCompleted: boolean) => void;
+  onOpenLocalFolder?: (item: MangaItem) => void;
   onClose: () => void;
 }
 
@@ -37,6 +39,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   settings,
   onUpdateSettings,
   onProgressChange,
+  onOpenLocalFolder,
   onClose,
 }) => {
   const [pages, setPages] = useState<MangaPageDescriptor[]>([]);
@@ -664,6 +667,17 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               <ArrowLeft className="h-4 w-4" />
               返回画廊
             </button>
+            {item.sourceType !== 'demo' && onOpenLocalFolder && (
+              <button
+                type="button"
+                onClick={() => onOpenLocalFolder(item)}
+                title={`打开漫画所在本地文件夹 (${item.sourcePath})`}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-white/10 whitespace-nowrap shrink-0"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">所在文件夹</span>
+              </button>
+            )}
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="truncate text-sm font-semibold text-white">{item.title}</h2>

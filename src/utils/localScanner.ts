@@ -795,31 +795,18 @@ async function loadTauriPageBlobUrl(
   return url;
 }
 
-export async function scanTauriPaths(
-  paths: string[],
-  libraryId = DEFAULT_LIBRARY_ID,
+async function buildTauriMangaItemsFromEntries(
+  allEntries: TauriDiscoveredEntry[],
+  libraryId: string,
   onProgress?: ImportProgressCallback
 ): Promise<MangaItem[]> {
-  const { invoke } = await import('@tauri-apps/api/core');
   const urlCache = new Map<string, string>();
-
-  // Step 1: Scan all selected paths concurrently in Rust backend
-  const entryBatches = await runWithConcurrency(paths, IMPORT_CONCURRENCY, async (targetPath) => {
-    try {
-      return await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: targetPath });
-    } catch (err) {
-      console.error('Tauri scan failed for path:', targetPath, err);
-      return [] as TauriDiscoveredEntry[];
-    }
-  });
-
-  const allEntries = entryBatches.flat().filter((e) => e.pageEntries.length > 0);
-  const total = allEntries.length;
+  const validEntries = allEntries.filter((e) => e.pageEntries.length > 0);
+  const total = validEntries.length;
   let done = 0;
-  onProgress?.(0, total, allEntries[0]?.titleRaw || '');
+  onProgress?.(0, total, validEntries[0]?.titleRaw || '');
 
-  // Step 2: Generate WebP covers & persist metadata concurrently (4 workers)
-  const items = await runWithConcurrency(allEntries, IMPORT_CONCURRENCY, async (entry) => {
+  const items = await runWithConcurrency(validEntries, IMPORT_CONCURRENCY, async (entry) => {
     const sortedPages = [...entry.pageEntries].sort(compareNatural);
     const itemId = `tauri_${libraryId}_${entry.id}`;
     const parsed = parseMangaMetadataFromName(entry.titleRaw, entry.sourceType);
@@ -864,6 +851,105 @@ export async function scanTauriPaths(
   return items;
 }
 
+export async function scanTauriPaths(
+  paths: string[],
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
+): Promise<MangaItem[]> {
+  const { invoke } = await import('@tauri-apps/api/core');
+
+  const entryBatches = await runWithConcurrency(paths, IMPORT_CONCURRENCY, async (targetPath) => {
+    try {
+      return await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: targetPath });
+    } catch (err) {
+      console.error('Tauri scan failed for path:', targetPath, err);
+      return [] as TauriDiscoveredEntry[];
+    }
+  });
+
+  return buildTauriMangaItemsFromEntries(entryBatches.flat(), libraryId, onProgress);
+}
+
+export async function scanTauriFoldersAsCards(
+  paths: string[],
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
+): Promise<MangaItem[]> {
+  const { invoke } = await import('@tauri-apps/api/core');
+
+  const entries = await runWithConcurrency(paths, IMPORT_CONCURRENCY, async (targetPath) => {
+    try {
+      return await invoke<TauriDiscoveredEntry | null>('scan_folder_as_single_card', { path: targetPath });
+    } catch (err) {
+      console.error('Tauri folder-as-card scan failed:', targetPath, err);
+      return null;
+    }
+  });
+
+  const valid = entries.filter((e): e is TauriDiscoveredEntry => e !== null);
+  return buildTauriMangaItemsFromEntries(valid, libraryId, onProgress);
+}
+
+export async function scanDirectoryHandleAsSingleCard(
+  dirHandle: FileSystemDirectoryHandle,
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
+): Promise<MangaItem[]> {
+  const collected: Array<{ name: string; getFile: () => Promise<File> }> = [];
+
+  async function walk(handle: FileSystemDirectoryHandle, prefix: string) {
+    const subDirs: Array<{ name: string; handle: FileSystemDirectoryHandle }> = [];
+    for await (const entry of handle.values()) {
+      if (entry.kind === 'file' && isImageFileName(entry.name)) {
+        const relName = prefix ? `${prefix}/${entry.name}` : entry.name;
+        collected.push({
+          name: relName,
+          getFile: () => (entry as FileSystemFileHandle).getFile(),
+        });
+      } else if (entry.kind === 'directory' && !entry.name.startsWith('.') && entry.name !== '__MACOSX') {
+        subDirs.push({ name: entry.name, handle: entry as FileSystemDirectoryHandle });
+      }
+    }
+    for (const sub of subDirs.sort((a, b) => compareNatural(a.name, b.name))) {
+      await walk(sub.handle, prefix ? `${prefix}/${sub.name}` : sub.name);
+    }
+  }
+
+  onProgress?.(0, 1, dirHandle.name);
+  await walk(dirHandle, '');
+  if (collected.length === 0) return [];
+
+  const item = await createMangaFromImageFiles(dirHandle.name, dirHandle.name, collected, libraryId);
+  onProgress?.(1, 1, dirHandle.name);
+  return item ? [item] : [];
+}
+
+export async function scanBrowserFileListAsSingleCard(
+  fileList: FileList,
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
+): Promise<MangaItem[]> {
+  const images: Array<{ name: string; getFile: () => Promise<File> }> = [];
+  let rootName = '本地导入文件夹';
+
+  for (let i = 0; i < fileList.length; i++) {
+    const file = fileList[i];
+    const rel = file.webkitRelativePath || file.name;
+    if (i === 0 && rel.includes('/')) {
+      rootName = rel.split('/')[0] || rootName;
+    }
+    if (isImageFileName(file.name)) {
+      images.push({ name: rel, getFile: async () => file });
+    }
+  }
+
+  if (images.length === 0) return [];
+  onProgress?.(0, 1, rootName);
+  const item = await createMangaFromImageFiles(rootName, rootName, images, libraryId);
+  onProgress?.(1, 1, rootName);
+  return item ? [item] : [];
+}
+
 export async function rehydrateStoredRecords(records: StoredMangaRecord[]): Promise<MangaItem[]> {
   const urlCache = new Map<string, string>();
   const validRecords = records.filter((rec) => rec.sourceType !== 'demo');
@@ -882,14 +968,26 @@ export async function rehydrateStoredRecords(records: StoredMangaRecord[]): Prom
         if (!isTauriEnv()) return [];
         try {
           const { invoke } = await import('@tauri-apps/api/core');
-          const entries = await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: rec.sourcePath });
-          const matched = entries.find((e) => e.sourcePath === rec.sourcePath) || entries[0];
+          let matched: TauriDiscoveredEntry | null = null;
+          if (rec.sourceType === 'folder' && rec.id.includes('_dir_card_')) {
+            matched = await invoke<TauriDiscoveredEntry | null>('scan_folder_as_single_card', {
+              path: rec.sourcePath,
+            });
+          } else {
+            const entries = await invoke<TauriDiscoveredEntry[]>('scan_manga_path', { path: rec.sourcePath });
+            matched = entries.find((e) => e.sourcePath === rec.sourcePath) || entries[0] || null;
+            if (!matched && rec.sourceType === 'folder') {
+              matched = await invoke<TauriDiscoveredEntry | null>('scan_folder_as_single_card', {
+                path: rec.sourcePath,
+              });
+            }
+          }
           if (!matched) return [];
           const sortedPages = [...matched.pageEntries].sort(compareNatural);
           return sortedPages.map((pageEntry, idx) => ({
             index: idx,
             name: pageEntry.split(/[\\/]/).pop() || pageEntry,
-            loadUrl: () => loadTauriPageBlobUrl(matched.sourceType, matched.sourcePath, pageEntry, urlCache),
+            loadUrl: () => loadTauriPageBlobUrl(matched!.sourceType, matched!.sourcePath, pageEntry, urlCache),
           }));
         } catch (err) {
           console.error('Failed lazy loading pages for stored record:', rec.sourcePath, err);
@@ -902,6 +1000,29 @@ export async function rehydrateStoredRecords(records: StoredMangaRecord[]): Prom
   return results;
 }
 
+export async function openMangaLocalFolder(item: MangaItem): Promise<{ ok: boolean; message?: string }> {
+  if (item.sourceType === 'demo') {
+    return { ok: false, message: '示例演示漫画没有对应的本地磁盘文件夹' };
+  }
+  if (!isTauriEnv()) {
+    return {
+      ok: false,
+      message: `浏览器预览模式受安全限制无法直接打开系统资源管理器（打包 EXE 后可直达：${item.sourcePath}）`,
+    };
+  }
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_manga_folder', {
+      sourceType: item.sourceType,
+      sourcePath: item.sourcePath,
+    });
+    return { ok: true };
+  } catch (err) {
+    const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : '打开本地文件夹失败';
+    return { ok: false, message: msg };
+  }
+}
+
 export async function pickTauriFolderAndScan(
   libraryId = DEFAULT_LIBRARY_ID,
   onProgress?: ImportProgressCallback
@@ -910,11 +1031,27 @@ export async function pickTauriFolderAndScan(
   const selected = await open({
     directory: true,
     multiple: true,
-    title: '选择本地漫画文件夹',
+    title: '选择本地漫画文件夹（自动识别子文件夹与压缩包）',
   });
   if (!selected) return { paths: [], items: [] };
   const paths = Array.isArray(selected) ? selected : [selected];
   const items = await scanTauriPaths(paths, libraryId, onProgress);
+  return { paths, items };
+}
+
+export async function pickTauriFoldersAsCardsAndScan(
+  libraryId = DEFAULT_LIBRARY_ID,
+  onProgress?: ImportProgressCallback
+): Promise<{ paths: string[]; items: MangaItem[] }> {
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({
+    directory: true,
+    multiple: true,
+    title: '选择要添加为卡片的文件夹（每个所选文件夹生成 1 张漫画卡片）',
+  });
+  if (!selected) return { paths: [], items: [] };
+  const paths = Array.isArray(selected) ? selected : [selected];
+  const items = await scanTauriFoldersAsCards(paths, libraryId, onProgress);
   return { paths, items };
 }
 

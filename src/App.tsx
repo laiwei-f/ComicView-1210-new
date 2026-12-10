@@ -3,6 +3,8 @@ import {
   Ban,
   Check,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Copy,
   Download,
@@ -10,6 +12,7 @@ import {
   EyeOff,
   FileArchive,
   Filter,
+  Folder,
   FolderPlus,
   FolderTree,
   Layers,
@@ -60,11 +63,15 @@ import {
 } from './utils/dataStore';
 import {
   isTauriEnv,
+  openMangaLocalFolder,
   pickTauriArchivesAndScan,
   pickTauriFolderAndScan,
+  pickTauriFoldersAsCardsAndScan,
   rehydrateStoredRecords,
   scanBrowserFileList,
+  scanBrowserFileListAsSingleCard,
   scanDirectoryHandle,
+  scanDirectoryHandleAsSingleCard,
   scanDroppedItems,
   scanTauriPaths,
 } from './utils/localScanner';
@@ -78,10 +85,12 @@ import {
   loadCardWidth,
   loadCustomPresets,
   loadDeletedIds,
+  loadGalleryPageSize,
   loadLibraries,
   loadOverrides,
   loadReaderSettings,
   loadShowDemo,
+  normalizeGalleryPageSize,
   normalizeReaderSettings,
   saveActiveLibraryId,
   saveAllOverrides,
@@ -89,6 +98,7 @@ import {
   saveCardWidth,
   saveCustomPresets,
   saveDeletedIds,
+  saveGalleryPageSize,
   saveLibraries,
   saveOverride,
   saveReaderSettings,
@@ -114,6 +124,9 @@ export default function App() {
   const [readerSettings, setReaderSettings] = useState<ReaderSettings>(() => loadReaderSettings());
   const [appThemeId, setAppThemeId] = useState<AppBackgroundTheme>(() => loadAppTheme());
   const [cardWidth, setCardWidth] = useState<number>(() => loadCardWidth());
+  const [galleryPageSize, setGalleryPageSize] = useState<number>(() => loadGalleryPageSize());
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [jumpPageInput, setJumpPageInput] = useState<string>('');
 
   // New/Rename library inline UI state
   const [isCreatingLib, setIsCreatingLib] = useState(false);
@@ -150,6 +163,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const folderAsCardInputRef = useRef<HTMLInputElement | null>(null);
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
   const hasHydratedRef = useRef(false);
 
@@ -234,6 +248,9 @@ export default function App() {
         }
         if (typeof s.cardWidth === 'number' && Number.isFinite(s.cardWidth)) {
           setCardWidth(Math.min(380, Math.max(170, s.cardWidth)));
+        }
+        if (typeof s.galleryPageSize === 'number') {
+          setGalleryPageSize(normalizeGalleryPageSize(s.galleryPageSize));
         }
         if (typeof s.nextAddedOrder === 'number') {
           setAddedOrderSeed(s.nextAddedOrder);
@@ -373,9 +390,10 @@ export default function App() {
       readerSettings,
       appTheme: appThemeId,
       cardWidth,
+      galleryPageSize,
       nextAddedOrder: getCurrentAddedOrderSeed(),
     }),
-    [showDemo, deletedIds, overrides, customPresets, readerSettings, appThemeId, cardWidth]
+    [showDemo, deletedIds, overrides, customPresets, readerSettings, appThemeId, cardWidth, galleryPageSize]
   );
 
   // Persist JSON metadata, libraries & isolated settings whenever state changes
@@ -473,6 +491,58 @@ export default function App() {
 
     return sorted;
   }, [activeLibraryItems, selectedAuthor, completionFilter, tagFilters, searchQuery, logic, sortBy]);
+
+  // Reset to page 1 when filters/library/sort/demo toggle/page size change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    activeLibraryId,
+    selectedAuthor,
+    completionFilter,
+    tagFilters,
+    searchQuery,
+    logic,
+    sortBy,
+    showDemo,
+    galleryPageSize,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / galleryPageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedItems = useMemo(() => {
+    const start = (safeCurrentPage - 1) * galleryPageSize;
+    return filteredItems.slice(start, start + galleryPageSize);
+  }, [filteredItems, safeCurrentPage, galleryPageSize]);
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [1];
+    const start = Math.max(2, safeCurrentPage - 1);
+    const end = Math.min(totalPages - 1, safeCurrentPage + 1);
+    if (start > 2) pages.push('ellipsis-left');
+    for (let p = start; p <= end; p++) pages.push(p);
+    if (end < totalPages - 1) pages.push('ellipsis-right');
+    pages.push(totalPages);
+    return pages;
+  }, [totalPages, safeCurrentPage]);
+
+  const handleGoToGalleryPage = useCallback(
+    (page: number) => {
+      const clamped = Math.max(1, Math.min(totalPages, page));
+      setCurrentPage(clamped);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [totalPages]
+  );
 
   const activeFilterCount =
     Object.keys(tagFilters).length +
@@ -899,7 +969,18 @@ export default function App() {
     }
   }, [allLibrariesItems, libraries, portableSettingsBundle, showToast]);
 
-  // Import Folder into active library
+  // Open Manga Local Folder in OS File Explorer
+  const handleOpenLocalFolder = useCallback(
+    async (item: MangaItem) => {
+      const res = await openMangaLocalFolder(item);
+      if (!res.ok && res.message) {
+        showToast(res.message);
+      }
+    },
+    [showToast]
+  );
+
+  // Import Folder (recursive scan of sub-folders & archives) into active library
   const handleImportFolder = async () => {
     const onProg = (done: number, total: number, name: string) => {
       setImportProgress({ done, total, name });
@@ -952,6 +1033,59 @@ export default function App() {
     folderInputRef.current?.click();
   };
 
+  // Import Folder as a Single Manga Card (1 selected folder = 1 card, aggregating all nested images)
+  const handleImportFolderAsCard = async () => {
+    const onProg = (done: number, total: number, name: string) => {
+      setImportProgress({ done, total, name });
+    };
+
+    if (isTauriEnv()) {
+      setIsImporting(true);
+      setImportProgress(null);
+      try {
+        const { paths, items } = await pickTauriFoldersAsCardsAndScan(activeLibraryId, onProg);
+        if (items.length > 0) {
+          mergeLocalItems(items);
+          showToast(`已将 ${items.length} 个文件夹添加为独立漫画卡片`);
+        } else if (paths.length > 0) {
+          showToast('所选文件夹内未检测到可读取的图片文件');
+        }
+      } catch (err) {
+        console.error(err);
+        showToast('添加文件夹为卡片失败');
+      } finally {
+        setIsImporting(false);
+        setImportProgress(null);
+      }
+      return;
+    }
+
+    if ('showDirectoryPicker' in window) {
+      try {
+        // @ts-expect-error showDirectoryPicker supported in Chromium
+        const dirHandle: FileSystemDirectoryHandle = await window.showDirectoryPicker({ mode: 'read' });
+        setIsImporting(true);
+        setImportProgress(null);
+        const items = await scanDirectoryHandleAsSingleCard(dirHandle, activeLibraryId, onProg);
+        if (items.length > 0) {
+          mergeLocalItems(items);
+          showToast(`已将文件夹「${items[0].title}」添加为 1 张漫画卡片`);
+        } else {
+          showToast('所选文件夹内未检测到图片文件');
+        }
+        setIsImporting(false);
+        setImportProgress(null);
+        return;
+      } catch (err) {
+        setIsImporting(false);
+        setImportProgress(null);
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+
+    folderAsCardInputRef.current?.click();
+  };
+
   // Import Archive (.zip / .cbz) into active library
   const handleImportArchives = async () => {
     if (isTauriEnv()) {
@@ -998,6 +1132,31 @@ export default function App() {
     } catch (err) {
       console.error(err);
       showToast('导入文件时发生错误');
+    } finally {
+      setIsImporting(false);
+      setImportProgress(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleBrowserInputFolderAsCard = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setIsImporting(true);
+    setImportProgress(null);
+    try {
+      const items = await scanBrowserFileListAsSingleCard(files, activeLibraryId, (done, total, name) => {
+        setImportProgress({ done, total, name });
+      });
+      if (items.length > 0) {
+        mergeLocalItems(items);
+        showToast(`已将文件夹「${items[0].title}」添加为 1 张漫画卡片`);
+      } else {
+        showToast('所选文件夹内未检测到图片文件');
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('添加文件夹为卡片时发生错误');
     } finally {
       setIsImporting(false);
       setImportProgress(null);
@@ -1072,6 +1231,14 @@ export default function App() {
         className="hidden"
       />
       <input
+        ref={folderAsCardInputRef}
+        type="file"
+        webkitdirectory=""
+        multiple
+        onChange={handleBrowserInputFolderAsCard}
+        className="hidden"
+      />
+      <input
         ref={archiveInputRef}
         type="file"
         accept=".zip,.cbz"
@@ -1136,11 +1303,24 @@ export default function App() {
               type="button"
               onClick={handleImportFolder}
               disabled={isImporting}
+              title="批量扫描所选目录，自动将内部子文件夹与压缩包分别导入"
               style={{ backgroundColor: theme.elevatedBg, borderColor: theme.borderColor, color: theme.textPrimary }}
               className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium hover:border-[#5B46F6]/70 transition-colors whitespace-nowrap"
             >
               <FolderPlus className="h-3.5 w-3.5 text-[#5B46F6]" />
               <span className="hidden sm:inline">导入文件夹</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleImportFolderAsCard}
+              disabled={isImporting}
+              title="将所选文件夹整体添加为 1 张漫画卡片（含内部章节子文件夹图片）"
+              style={{ backgroundColor: theme.elevatedBg, borderColor: theme.borderColor, color: theme.textPrimary }}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium hover:border-[#5B46F6]/70 transition-colors whitespace-nowrap"
+            >
+              <Folder className="h-3.5 w-3.5 text-amber-500" />
+              <span className="hidden sm:inline">添加文件夹为卡片</span>
             </button>
 
             <button
@@ -1329,9 +1509,32 @@ export default function App() {
             )}
           </div>
 
-          <div style={{ color: theme.textMuted }} className="text-xs whitespace-nowrap">
-            共 <span className="font-mono-tabular font-semibold">{libraries.length}</span> 个画廊库 · 总收录{' '}
-            <span className="font-mono-tabular font-semibold">{allLibrariesItems.length}</span> 部
+          <div className="flex items-center gap-3 whitespace-nowrap">
+            <button
+              type="button"
+              onClick={handleToggleShowDemo}
+              title={showDemo ? '点击隐藏内置示例漫画，仅看本地导入作品' : '点击重新显示内置示例漫画'}
+              style={
+                !showDemo
+                  ? undefined
+                  : {
+                      backgroundColor: theme.elevatedBg,
+                      borderColor: theme.borderColor,
+                      color: theme.textSecondary,
+                    }
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                !showDemo ? 'border-[#5B46F6] bg-[#5B46F6]/15 text-[#5B46F6]' : ''
+              }`}
+            >
+              {showDemo ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              {showDemo ? '仅看本地导入' : '显示示例画廊'}
+            </button>
+
+            <div style={{ color: theme.textMuted }} className="text-xs whitespace-nowrap">
+              共 <span className="font-mono-tabular font-semibold">{libraries.length}</span> 个画廊库 · 总收录{' '}
+              <span className="font-mono-tabular font-semibold">{allLibrariesItems.length}</span> 部
+            </div>
           </div>
         </section>
 
@@ -1527,21 +1730,6 @@ export default function App() {
 
                 {/* Right Controls */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {localItems.length > 0 && activeLibraryId === DEFAULT_LIBRARY_ID && (
-                    <button
-                      type="button"
-                      onClick={handleToggleShowDemo}
-                      style={{
-                        backgroundColor: theme.elevatedBg,
-                        borderColor: theme.borderColor,
-                        color: theme.textSecondary,
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap"
-                    >
-                      {showDemo ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      {showDemo ? '仅看本地导入' : '显示示例画廊'}
-                    </button>
-                  )}
 
                   <button
                     type="button"
@@ -1835,12 +2023,22 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setSelectedIds(new Set(filteredItems.map((i) => i.id)))}
+                    onClick={() => setSelectedIds(new Set(paginatedItems.map((i) => i.id)))}
                     style={{ backgroundColor: theme.surfaceBg, borderColor: theme.borderColor, color: theme.textPrimary }}
                     className="rounded-lg border px-3 py-1.5 text-xs"
                   >
-                    全选当前 ({filteredItems.length})
+                    全选本页 ({paginatedItems.length})
                   </button>
+                  {filteredItems.length > paginatedItems.length && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds(new Set(filteredItems.map((i) => i.id)))}
+                      style={{ backgroundColor: theme.surfaceBg, borderColor: theme.borderColor, color: theme.textPrimary }}
+                      className="rounded-lg border px-3 py-1.5 text-xs"
+                    >
+                      全选筛选结果 ({filteredItems.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedIds(new Set())}
@@ -1900,55 +2098,205 @@ export default function App() {
                   </button>
                 </div>
               </div>
-            ) : viewMode === 'grid' ? (
-              <div
-                className="grid gap-4"
-                style={{
-                  gridTemplateColumns: `repeat(auto-fill, minmax(${cardWidth}px, 1fr))`,
-                }}
-              >
-                {filteredItems.map((item) => (
-                  <MangaCard
-                    key={item.id}
-                    item={item}
-                    viewMode="grid"
-                    tagFilters={tagFilters}
-                    selectionMode={selectionMode}
-                    isSelected={selectedIds.has(item.id)}
-                    onToggleSelect={handleToggleSelectId}
-                    onOpenReader={(m) => setReadingItemId(m.id)}
-                    onToggleTag={handleToggleTag}
-                    onSelectAuthor={(author) =>
-                      setSelectedAuthor((prev) => (prev === author ? 'ALL' : author))
-                    }
-                    onToggleFavorite={handleToggleFavorite}
-                    onEditMetadata={(m) => setEditingItem(m)}
-                    onDeleteSingle={handleDeleteSingle}
-                  />
-                ))}
-              </div>
             ) : (
-              <div className="space-y-3">
-                {filteredItems.map((item) => (
-                  <MangaCard
-                    key={item.id}
-                    item={item}
-                    viewMode="list"
-                    tagFilters={tagFilters}
-                    selectionMode={selectionMode}
-                    isSelected={selectedIds.has(item.id)}
-                    onToggleSelect={handleToggleSelectId}
-                    onOpenReader={(m) => setReadingItemId(m.id)}
-                    onToggleTag={handleToggleTag}
-                    onSelectAuthor={(author) =>
-                      setSelectedAuthor((prev) => (prev === author ? 'ALL' : author))
-                    }
-                    onToggleFavorite={handleToggleFavorite}
-                    onEditMetadata={(m) => setEditingItem(m)}
-                    onDeleteSingle={handleDeleteSingle}
-                  />
-                ))}
-              </div>
+              <>
+                {viewMode === 'grid' ? (
+                  <div
+                    className="grid gap-4"
+                    style={{
+                      gridTemplateColumns: `repeat(auto-fill, minmax(${cardWidth}px, 1fr))`,
+                    }}
+                  >
+                    {paginatedItems.map((item) => (
+                      <MangaCard
+                        key={item.id}
+                        item={item}
+                        viewMode="grid"
+                        tagFilters={tagFilters}
+                        selectionMode={selectionMode}
+                        isSelected={selectedIds.has(item.id)}
+                        onToggleSelect={handleToggleSelectId}
+                        onOpenReader={(m) => setReadingItemId(m.id)}
+                        onToggleTag={handleToggleTag}
+                        onSelectAuthor={(author) =>
+                          setSelectedAuthor((prev) => (prev === author ? 'ALL' : author))
+                        }
+                        onToggleFavorite={handleToggleFavorite}
+                        onEditMetadata={(m) => setEditingItem(m)}
+                        onDeleteSingle={handleDeleteSingle}
+                        onOpenLocalFolder={handleOpenLocalFolder}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {paginatedItems.map((item) => (
+                      <MangaCard
+                        key={item.id}
+                        item={item}
+                        viewMode="list"
+                        tagFilters={tagFilters}
+                        selectionMode={selectionMode}
+                        isSelected={selectedIds.has(item.id)}
+                        onToggleSelect={handleToggleSelectId}
+                        onOpenReader={(m) => setReadingItemId(m.id)}
+                        onToggleTag={handleToggleTag}
+                        onSelectAuthor={(author) =>
+                          setSelectedAuthor((prev) => (prev === author ? 'ALL' : author))
+                        }
+                        onToggleFavorite={handleToggleFavorite}
+                        onEditMetadata={(m) => setEditingItem(m)}
+                        onDeleteSingle={handleDeleteSingle}
+                        onOpenLocalFolder={handleOpenLocalFolder}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Gallery Pagination Bar */}
+                <section
+                  style={{ backgroundColor: theme.surfaceBg, borderColor: theme.borderColor }}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3"
+                >
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <span style={{ color: theme.textMuted }}>
+                      显示第{' '}
+                      <span style={{ color: theme.textPrimary }} className="font-mono-tabular font-semibold">
+                        {(safeCurrentPage - 1) * galleryPageSize + 1}–
+                        {Math.min(safeCurrentPage * galleryPageSize, filteredItems.length)}
+                      </span>{' '}
+                      部 / 共{' '}
+                      <span style={{ color: theme.textPrimary }} className="font-mono-tabular font-semibold">
+                        {filteredItems.length}
+                      </span>{' '}
+                      部（第{' '}
+                      <span className="font-mono-tabular font-semibold">{safeCurrentPage}</span> /{' '}
+                      <span className="font-mono-tabular">{totalPages}</span> 页）
+                    </span>
+
+                    <select
+                      value={galleryPageSize}
+                      onChange={(e) => {
+                        const nextSize = normalizeGalleryPageSize(Number(e.target.value));
+                        setGalleryPageSize(nextSize);
+                        saveGalleryPageSize(nextSize);
+                      }}
+                      style={{
+                        backgroundColor: theme.inputBg,
+                        borderColor: theme.borderColor,
+                        color: theme.textPrimary,
+                      }}
+                      className="rounded-lg border px-2.5 py-1.5 text-xs focus:border-[#5B46F6] focus:outline-none"
+                      aria-label="每页显示数量"
+                    >
+                      <option value={24}>每页 24 部</option>
+                      <option value={48}>每页 48 部</option>
+                      <option value={96}>每页 96 部</option>
+                      <option value={160}>每页 160 部</option>
+                    </select>
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeCurrentPage <= 1}
+                        onClick={() => handleGoToGalleryPage(safeCurrentPage - 1)}
+                        style={{
+                          backgroundColor: theme.elevatedBg,
+                          borderColor: theme.borderColor,
+                          color: theme.textPrimary,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium disabled:opacity-40"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        上一页
+                      </button>
+
+                      {pageNumbers.map((p) =>
+                        typeof p === 'number' ? (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => handleGoToGalleryPage(p)}
+                            style={
+                              p === safeCurrentPage
+                                ? undefined
+                                : {
+                                    backgroundColor: theme.elevatedBg,
+                                    borderColor: theme.borderColor,
+                                    color: theme.textSecondary,
+                                  }
+                            }
+                            className={`min-w-8 rounded-lg border px-2.5 py-1.5 font-mono-tabular text-xs font-medium ${
+                              p === safeCurrentPage ? 'border-[#5B46F6] bg-[#5B46F6] text-white' : ''
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ) : (
+                          <span key={p} style={{ color: theme.textMuted }} className="px-1 text-xs">
+                            ...
+                          </span>
+                        )
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={safeCurrentPage >= totalPages}
+                        onClick={() => handleGoToGalleryPage(safeCurrentPage + 1)}
+                        style={{
+                          backgroundColor: theme.elevatedBg,
+                          borderColor: theme.borderColor,
+                          color: theme.textPrimary,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium disabled:opacity-40"
+                      >
+                        下一页
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const target = parseInt(jumpPageInput, 10);
+                          if (Number.isFinite(target)) {
+                            handleGoToGalleryPage(target);
+                            setJumpPageInput('');
+                          }
+                        }}
+                        className="ml-1 inline-flex items-center gap-1"
+                      >
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          value={jumpPageInput}
+                          onChange={(e) => setJumpPageInput(e.target.value)}
+                          placeholder="页码"
+                          style={{
+                            backgroundColor: theme.inputBg,
+                            borderColor: theme.borderColor,
+                            color: theme.textPrimary,
+                          }}
+                          className="w-14 rounded-lg border px-2 py-1 text-center font-mono-tabular text-xs focus:border-[#5B46F6] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          style={{
+                            backgroundColor: theme.elevatedBg,
+                            borderColor: theme.borderColor,
+                            color: theme.textSecondary,
+                          }}
+                          className="rounded-lg border px-2.5 py-1 text-xs font-medium"
+                        >
+                          跳转
+                        </button>
+                      </form>
+                    </div>
+                  )}
+                </section>
+              </>
             )}
           </>
         )}
@@ -2031,6 +2379,7 @@ export default function App() {
         libraries={libraries}
         onClose={() => setEditingItem(null)}
         onSave={handleSaveMetadata}
+        onOpenLocalFolder={handleOpenLocalFolder}
       />
 
       <ClearDataModal
@@ -2049,6 +2398,7 @@ export default function App() {
           settings={readerSettings}
           onUpdateSettings={handleUpdateReaderSettings}
           onProgressChange={handleReaderProgress}
+          onOpenLocalFolder={handleOpenLocalFolder}
           onClose={() => setReadingItemId(null)}
         />
       )}

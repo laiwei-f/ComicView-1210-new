@@ -150,5 +150,6 @@ export interface PortableSettingsBundle {
   readerSettings: ReaderSettings;
   appTheme: AppBackgroundTheme;
   cardWidth: number;
+  galleryPageSize?: number;
   nextAddedOrder: number;
 }

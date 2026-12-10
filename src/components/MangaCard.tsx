@@ -26,6 +26,7 @@ interface MangaCardProps {
   onToggleFavorite: (id: string) => void;
   onEditMetadata: (item: MangaItem) => void;
   onDeleteSingle: (item: MangaItem) => void;
+  onOpenLocalFolder?: (item: MangaItem) => void;
 }
 
 export const MangaCard: React.FC<MangaCardProps> = ({
@@ -41,6 +42,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
   onToggleFavorite,
   onEditMetadata,
   onDeleteSingle,
+  onOpenLocalFolder,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const rawSealId = useId();
@@ -242,6 +244,25 @@ export const MangaCard: React.FC<MangaCardProps> = ({
             </button>
           </div>
 
+          {item.sourceType !== 'demo' && onOpenLocalFolder && (
+            <button
+              type="button"
+              title={`打开漫画所在本地文件夹 (${item.sourcePath})`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenLocalFolder(item);
+              }}
+              style={{
+                backgroundColor: 'var(--app-elevated)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text-muted)',
+              }}
+              className="rounded-lg border p-2 hover:border-amber-500/60 hover:text-amber-500 transition-colors"
+            >
+              <FolderOpen className="h-4 w-4" />
+            </button>
+          )}
+
           <button
             type="button"
             title="编辑漫画信息与标签"
@@ -438,6 +459,19 @@ export const MangaCard: React.FC<MangaCardProps> = ({
             </div>
 
             <div className="absolute right-2.5 bottom-10 flex items-center gap-1.5">
+              {item.sourceType !== 'demo' && onOpenLocalFolder && (
+                <button
+                  type="button"
+                  title={`打开所在本地文件夹 (${item.sourcePath})`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenLocalFolder(item);
+                  }}
+                  className="rounded-lg bg-black/75 border border-white/15 p-1.5 text-slate-200 hover:bg-amber-600 hover:text-white transition-colors"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 title="编辑标签与作品信息"

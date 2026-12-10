@@ -331,6 +331,160 @@ async fn scan_manga_path(path: String) -> Result<Vec<DiscoveredMangaEntry>, Stri
         .map_err(|e| format!("Scan task failed: {}", e))?
 }
 
+fn scan_folder_as_single_card_blocking(path: String) -> Result<Option<DiscoveredMangaEntry>, String> {
+    let root = PathBuf::from(&path);
+    if !root.exists() {
+        return Err(format!("Path does not exist: {}", path));
+    }
+    if !root.is_dir() {
+        return Ok(None);
+    }
+
+    let mut pages: Vec<String> = Vec::new();
+    for entry in WalkDir::new(&root)
+        .follow_links(true)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !is_hidden_or_junk(&name)
+        })
+        .flatten()
+    {
+        let p = entry.path();
+        if p.is_file() {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if is_image_ext(&file_name) {
+                if let Ok(rel) = p.strip_prefix(&root) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if !rel_str.is_empty() {
+                        pages.push(rel_str);
+                    }
+                }
+            }
+        }
+    }
+
+    if pages.is_empty() {
+        return Ok(None);
+    }
+
+    let dir_str = root.to_string_lossy().to_string();
+    let title_raw = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| dir_str.clone());
+
+    Ok(Some(DiscoveredMangaEntry {
+        id: format!("dir_card_{}", dir_str),
+        title_raw,
+        source_type: "folder".to_string(),
+        source_path: dir_str,
+        page_entries: pages,
+        modified_ms: get_modified_ms(&root),
+    }))
+}
+
+#[tauri::command]
+async fn scan_folder_as_single_card(path: String) -> Result<Option<DiscoveredMangaEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_folder_as_single_card_blocking(path))
+        .await
+        .map_err(|e| format!("Scan single card task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn open_manga_folder(source_type: String, source_path: String) -> Result<(), String> {
+    if source_type == "demo" || source_path.trim().is_empty() {
+        return Err("示例演示漫画没有本地磁盘文件夹".to_string());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&source_path);
+        if !target.exists() {
+            if let Some(parent) = target.parent() {
+                if !parent.exists() {
+                    return Err("本地文件或文件夹不存在，可能已被移动或删除".to_string());
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    std::process::Command::new("explorer")
+                        .arg(parent)
+                        .spawn()
+                        .map_err(|e| format!("无法打开资源管理器: {}", e))?;
+                    return Ok(());
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    std::process::Command::new("open")
+                        .arg(parent)
+                        .spawn()
+                        .map_err(|e| format!("无法打开访达: {}", e))?;
+                    return Ok(());
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    std::process::Command::new("xdg-open")
+                        .arg(parent)
+                        .spawn()
+                        .map_err(|e| format!("无法打开文件管理器: {}", e))?;
+                    return Ok(());
+                }
+            }
+            return Err("本地文件或文件夹不存在，可能已被移动或删除".to_string());
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            if target.is_file() || source_type == "archive" {
+                let sanitized = target.to_string_lossy().replace('"', "");
+                std::process::Command::new("explorer")
+                    .raw_arg(format!("/select,\"{}\"", sanitized))
+                    .spawn()
+                    .map_err(|e| format!("无法打开资源管理器: {}", e))?;
+            } else {
+                std::process::Command::new("explorer")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| format!("无法打开资源管理器: {}", e))?;
+            }
+            Ok(())
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if target.is_file() || source_type == "archive" {
+                std::process::Command::new("open")
+                    .arg("-R")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| format!("无法打开访达: {}", e))?;
+            } else {
+                std::process::Command::new("open")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| format!("无法打开访达: {}", e))?;
+            }
+            Ok(())
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let dir_to_open = if target.is_file() {
+                target.parent().unwrap_or(&target)
+            } else {
+                target.as_path()
+            };
+            std::process::Command::new("xdg-open")
+                .arg(dir_to_open)
+                .spawn()
+                .map_err(|e| format!("无法打开文件管理器: {}", e))?;
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("Open folder task failed: {}", e))?
+}
+
 #[tauri::command]
 async fn read_manga_page(
     source_type: String,
@@ -384,6 +538,8 @@ pub fn run() {
             clear_all_data_dir,
             write_export_zip,
             scan_manga_path,
+            scan_folder_as_single_card,
+            open_manga_folder,
             read_manga_page
         ])
         .run(tauri::generate_context!())
