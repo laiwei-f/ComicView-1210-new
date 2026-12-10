@@ -194,7 +194,7 @@ export const MangaEditModal: React.FC<MangaEditModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRemoveTag(tag)}
-                    className="opacity-60 hover:text-rose-500 hover:opacity-100"
+                    className="rounded-full p-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>

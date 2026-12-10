@@ -33,7 +33,35 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   bgColor: 'dark',
 };
 
+function isDesktopTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+let memoryOrderCounter = 1000;
+
+export function getCurrentAddedOrderSeed(): number {
+  if (isDesktopTauri()) return memoryOrderCounter;
+  try {
+    const val = Number(localStorage.getItem(KEYS.NEXT_ADDED_ORDER) || '1000');
+    return Number.isFinite(val) ? val : 1000;
+  } catch {
+    return memoryOrderCounter;
+  }
+}
+
+export function setAddedOrderSeed(seed: number): void {
+  if (!Number.isFinite(seed)) return;
+  memoryOrderCounter = Math.max(memoryOrderCounter, seed);
+  if (isDesktopTauri()) return;
+  try {
+    localStorage.setItem(KEYS.NEXT_ADDED_ORDER, String(memoryOrderCounter));
+  } catch {
+    // ignore
+  }
+}
+
 export function loadLibraries(): GalleryLibrary[] {
+  if (isDesktopTauri()) return [DEFAULT_LIBRARY];
   try {
     const raw = localStorage.getItem(KEYS.LIBRARIES);
     if (!raw) return [DEFAULT_LIBRARY];
@@ -46,6 +74,7 @@ export function loadLibraries(): GalleryLibrary[] {
 }
 
 export function saveLibraries(libraries: GalleryLibrary[]): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.LIBRARIES, JSON.stringify(libraries));
   } catch {
@@ -54,6 +83,7 @@ export function saveLibraries(libraries: GalleryLibrary[]): void {
 }
 
 export function loadActiveLibraryId(): string {
+  if (isDesktopTauri()) return DEFAULT_LIBRARY_ID;
   try {
     return localStorage.getItem(KEYS.ACTIVE_LIBRARY_ID) || DEFAULT_LIBRARY_ID;
   } catch {
@@ -62,6 +92,7 @@ export function loadActiveLibraryId(): string {
 }
 
 export function saveActiveLibraryId(id: string): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.ACTIVE_LIBRARY_ID, id);
   } catch {
@@ -70,6 +101,7 @@ export function saveActiveLibraryId(id: string): void {
 }
 
 export function loadOverrides(): Record<string, MangaUserOverride> {
+  if (isDesktopTauri()) return {};
   try {
     const raw = localStorage.getItem(KEYS.OVERRIDES);
     return raw ? JSON.parse(raw) : {};
@@ -78,18 +110,25 @@ export function loadOverrides(): Record<string, MangaUserOverride> {
   }
 }
 
-export function saveOverride(id: string, patch: MangaUserOverride): Record<string, MangaUserOverride> {
-  const all = loadOverrides();
-  all[id] = { ...(all[id] || {}), ...patch };
-  try {
-    localStorage.setItem(KEYS.OVERRIDES, JSON.stringify(all));
-  } catch {
-    // ignore quota errors
+export function saveOverride(
+  id: string,
+  patch: MangaUserOverride,
+  currentOverrides?: Record<string, MangaUserOverride>
+): Record<string, MangaUserOverride> {
+  const base = currentOverrides ?? loadOverrides();
+  const nextAll = { ...base, [id]: { ...(base[id] || {}), ...patch } };
+  if (!isDesktopTauri()) {
+    try {
+      localStorage.setItem(KEYS.OVERRIDES, JSON.stringify(nextAll));
+    } catch {
+      // ignore quota errors
+    }
   }
-  return all;
+  return nextAll;
 }
 
 export function saveAllOverrides(all: Record<string, MangaUserOverride>): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.OVERRIDES, JSON.stringify(all));
   } catch {
@@ -98,6 +137,7 @@ export function saveAllOverrides(all: Record<string, MangaUserOverride>): void {
 }
 
 export function loadCustomPresets(): FilterPreset[] {
+  if (isDesktopTauri()) return [];
   try {
     const raw = localStorage.getItem(KEYS.PRESETS);
     return raw ? JSON.parse(raw) : [];
@@ -107,6 +147,7 @@ export function loadCustomPresets(): FilterPreset[] {
 }
 
 export function saveCustomPresets(presets: FilterPreset[]): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.PRESETS, JSON.stringify(presets));
   } catch {
@@ -114,40 +155,47 @@ export function saveCustomPresets(presets: FilterPreset[]): void {
   }
 }
 
+export function normalizeReaderSettings(parsed: Partial<ReaderSettings> | null | undefined): ReaderSettings {
+  if (!parsed) return DEFAULT_READER_SETTINGS;
+  const bg =
+    parsed.bgColor === 'dark' || parsed.bgColor === 'paper' || parsed.bgColor === 'mist'
+      ? parsed.bgColor
+      : 'dark';
+  const rawW = Number(parsed.webtoonWidth);
+  const webtoonWidth = Number.isFinite(rawW)
+    ? Math.min(1600, Math.max(360, rawW))
+    : DEFAULT_READER_SETTINGS.webtoonWidth;
+  const rawGap = Number(parsed.doublePageGap);
+  const doublePageGap = Number.isFinite(rawGap)
+    ? Math.min(64, Math.max(0, rawGap))
+    : DEFAULT_READER_SETTINGS.doublePageGap;
+  const autoStitchSpread =
+    typeof parsed.autoStitchSpread === 'boolean'
+      ? parsed.autoStitchSpread
+      : DEFAULT_READER_SETTINGS.autoStitchSpread;
+  return {
+    ...DEFAULT_READER_SETTINGS,
+    ...parsed,
+    bgColor: bg,
+    webtoonWidth,
+    doublePageGap,
+    autoStitchSpread,
+  };
+}
+
 export function loadReaderSettings(): ReaderSettings {
+  if (isDesktopTauri()) return DEFAULT_READER_SETTINGS;
   try {
     const raw = localStorage.getItem(KEYS.READER_SETTINGS);
     if (!raw) return DEFAULT_READER_SETTINGS;
-    const parsed = JSON.parse(raw);
-    const bg = parsed.bgColor === 'dark' || parsed.bgColor === 'paper' || parsed.bgColor === 'mist'
-      ? parsed.bgColor
-      : 'dark';
-    const rawW = Number(parsed.webtoonWidth);
-    const webtoonWidth = Number.isFinite(rawW)
-      ? Math.min(1600, Math.max(360, rawW))
-      : DEFAULT_READER_SETTINGS.webtoonWidth;
-    const rawGap = Number(parsed.doublePageGap);
-    const doublePageGap = Number.isFinite(rawGap)
-      ? Math.min(64, Math.max(0, rawGap))
-      : DEFAULT_READER_SETTINGS.doublePageGap;
-    const autoStitchSpread =
-      typeof parsed.autoStitchSpread === 'boolean'
-        ? parsed.autoStitchSpread
-        : DEFAULT_READER_SETTINGS.autoStitchSpread;
-    return {
-      ...DEFAULT_READER_SETTINGS,
-      ...parsed,
-      bgColor: bg,
-      webtoonWidth,
-      doublePageGap,
-      autoStitchSpread,
-    };
+    return normalizeReaderSettings(JSON.parse(raw));
   } catch {
     return DEFAULT_READER_SETTINGS;
   }
 }
 
 export function saveReaderSettings(settings: ReaderSettings): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.READER_SETTINGS, JSON.stringify(settings));
   } catch {
@@ -156,6 +204,7 @@ export function saveReaderSettings(settings: ReaderSettings): void {
 }
 
 export function loadShowDemo(): boolean {
+  if (isDesktopTauri()) return true;
   try {
     const raw = localStorage.getItem(KEYS.SHOW_DEMO);
     return raw === null ? true : raw === 'true';
@@ -165,6 +214,7 @@ export function loadShowDemo(): boolean {
 }
 
 export function saveShowDemo(show: boolean): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.SHOW_DEMO, String(show));
   } catch {
@@ -173,6 +223,7 @@ export function saveShowDemo(show: boolean): void {
 }
 
 export function loadDeletedIds(): string[] {
+  if (isDesktopTauri()) return [];
   try {
     const raw = localStorage.getItem(KEYS.DELETED_IDS);
     return raw ? JSON.parse(raw) : [];
@@ -182,6 +233,7 @@ export function loadDeletedIds(): string[] {
 }
 
 export function saveDeletedIds(ids: string[]): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.DELETED_IDS, JSON.stringify(Array.from(new Set(ids))));
   } catch {
@@ -190,6 +242,7 @@ export function saveDeletedIds(ids: string[]): void {
 }
 
 export function loadAppTheme(): AppBackgroundTheme {
+  if (isDesktopTauri()) return 'dark';
   try {
     const raw = localStorage.getItem(KEYS.APP_THEME);
     if (raw === 'dark' || raw === 'paper' || raw === 'mist') {
@@ -202,6 +255,7 @@ export function loadAppTheme(): AppBackgroundTheme {
 }
 
 export function saveAppTheme(theme: AppBackgroundTheme): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.APP_THEME, theme);
   } catch {
@@ -210,6 +264,7 @@ export function saveAppTheme(theme: AppBackgroundTheme): void {
 }
 
 export function loadCardWidth(): number {
+  if (isDesktopTauri()) return 240;
   try {
     const raw = localStorage.getItem(KEYS.CARD_WIDTH);
     const val = raw ? Number(raw) : 240;
@@ -220,6 +275,7 @@ export function loadCardWidth(): number {
 }
 
 export function saveCardWidth(width: number): void {
+  if (isDesktopTauri()) return;
   try {
     localStorage.setItem(KEYS.CARD_WIDTH, String(width));
   } catch {
@@ -228,9 +284,14 @@ export function saveCardWidth(width: number): void {
 }
 
 export function allocateAddedOrder(): number {
+  if (isDesktopTauri()) {
+    memoryOrderCounter += 1;
+    return memoryOrderCounter;
+  }
   try {
-    const current = Number(localStorage.getItem(KEYS.NEXT_ADDED_ORDER) || '1000');
-    const next = (Number.isFinite(current) ? current : 1000) + 1;
+    const current = Number(localStorage.getItem(KEYS.NEXT_ADDED_ORDER) || String(memoryOrderCounter));
+    const next = (Number.isFinite(current) ? current : memoryOrderCounter) + 1;
+    memoryOrderCounter = next;
     localStorage.setItem(KEYS.NEXT_ADDED_ORDER, String(next));
     return next;
   } catch {
@@ -239,6 +300,8 @@ export function allocateAddedOrder(): number {
 }
 
 export function clearAllLocalStorageData(): void {
+  memoryOrderCounter = 1000;
+  if (isDesktopTauri()) return;
   try {
     Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
   } catch {

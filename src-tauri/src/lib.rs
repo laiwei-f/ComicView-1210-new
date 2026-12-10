@@ -53,7 +53,21 @@ fn resolve_exe_data_dir() -> Result<PathBuf, String> {
     let exe_dir = exe_path
         .parent()
         .ok_or_else(|| "Failed to locate exe directory".to_string())?;
-    Ok(exe_dir.join("data"))
+    let stem = exe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mangafilterpro");
+
+    let lower = stem.to_ascii_lowercase();
+    if lower == "mangafilterpro" || lower == "mangafilterpro-portable" {
+        Ok(exe_dir.join("data"))
+    } else {
+        let safe_stem: String = stem
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        Ok(exe_dir.join(format!("data_{}", safe_stem)))
+    }
 }
 
 fn sanitize_safe_filename(name: &str) -> Result<String, String> {

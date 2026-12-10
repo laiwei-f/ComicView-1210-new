@@ -168,7 +168,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               }}
               title={`按作者「${item.author}」筛选`}
               style={{ color: 'var(--app-text-muted)' }}
-              className="text-xs hover:text-[#5B46F6] transition-colors"
+              className="rounded-md px-1.5 py-0.5 -mx-1.5 text-xs hover:text-[#5B46F6] transition-colors"
             >
               {item.author}
             </button>
@@ -201,7 +201,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                         e.stopPropagation();
                         onToggleTag(tag, 'include');
                       }}
-                      className="px-2 py-0.5 whitespace-nowrap"
+                      className="rounded-l-[5px] px-2 py-0.5 whitespace-nowrap"
                     >
                       {tag}
                     </button>
@@ -212,7 +212,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                         e.stopPropagation();
                         onToggleTag(tag, 'exclude');
                       }}
-                      className="pr-1.5 py-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
+                      className="rounded-r-[5px] px-1.5 py-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
                     >
                       <Ban className="h-2.5 w-2.5" />
                     </button>
@@ -235,7 +235,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 e.stopPropagation();
                 onToggleFavorite(item.id);
               }}
-              className="mt-1 inline-flex items-center gap-1 text-xs text-rose-500 hover:text-rose-400 font-mono-tabular"
+              className="mt-1 -mr-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-rose-500 hover:text-rose-400 font-mono-tabular"
             >
               <Heart className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
               {item.likes.toLocaleString()}
@@ -509,7 +509,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
               }}
               title={`点击按作者「${item.author}」筛选`}
               style={{ color: 'var(--app-text-muted)' }}
-              className="truncate hover:text-[#5B46F6] transition-colors text-left"
+              className="-ml-1.5 truncate rounded-md px-1.5 py-0.5 text-left hover:text-[#5B46F6] transition-colors"
             >
               {item.author}
             </button>
@@ -519,7 +519,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 e.stopPropagation();
                 onToggleFavorite(item.id);
               }}
-              className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-rose-500 hover:text-rose-400 transition-colors"
+              className="-mr-1.5 inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono-tabular text-rose-500 hover:text-rose-400 transition-colors"
               title="点击收藏/点赞"
             >
               <Heart className={`h-3 w-3 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
@@ -547,7 +547,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                         color: 'var(--app-text-secondary)',
                       }
                 }
-                className={`inline-flex items-center rounded border text-[11px] transition-colors ${
+                className={`inline-flex items-center rounded-md border text-[11px] transition-colors ${
                   state === 'include'
                     ? 'border-[#5B46F6] bg-[#5B46F6]/20 text-[#5B46F6] font-medium'
                     : state === 'exclude'
@@ -562,7 +562,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                     e.stopPropagation();
                     onToggleTag(tag, 'include');
                   }}
-                  className="px-1.5 py-0.5 whitespace-nowrap"
+                  className="rounded-l-[5px] px-1.5 py-0.5 whitespace-nowrap"
                 >
                   {tag}
                 </button>
@@ -573,7 +573,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                     e.stopPropagation();
                     onToggleTag(tag, 'exclude');
                   }}
-                  className="pr-1.5 py-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
+                  className="rounded-r-[5px] px-1.5 py-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
                 >
                   <Ban className="h-2.5 w-2.5" />
                 </button>

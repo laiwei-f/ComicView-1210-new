@@ -141,3 +141,14 @@ export interface TagCategoryGroup {
   description: string;
   tags: string[];
 }
+
+export interface PortableSettingsBundle {
+  showDemo: boolean;
+  deletedIds: string[];
+  overrides: Record<string, MangaUserOverride>;
+  customPresets: FilterPreset[];
+  readerSettings: ReaderSettings;
+  appTheme: AppBackgroundTheme;
+  cardWidth: number;
+  nextAddedOrder: number;
+}

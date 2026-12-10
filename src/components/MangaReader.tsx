@@ -61,6 +61,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const progressTrackRef = useRef<HTMLDivElement | null>(null);
   const webtoonRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const decodedImgsRef = useRef<Record<number, HTMLImageElement>>({});
+  const loadingIndicesRef = useRef<Set<number>>(new Set());
   const wheelLockRef = useRef<number>(0);
   const programmaticScrollUntilRef = useRef<number>(0);
   const hasScrolledInitialWebtoonRef = useRef(false);
@@ -69,8 +70,10 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     let cancelled = false;
     setLoadingList(true);
     setPageDims({});
+    setResolvedUrls({});
     setStitchResults({});
     decodedImgsRef.current = {};
+    loadingIndicesRef.current.clear();
     hasScrolledInitialWebtoonRef.current = false;
     item
       .loadPages()
@@ -113,16 +116,54 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
   const ensurePagesLoaded = useCallback(
     async (indices: number[]) => {
-      for (const idx of indices) {
-        if (idx < 0 || idx >= pages.length) continue;
-        if (resolvedUrls[idx]) continue;
-        try {
-          const url = await pages[idx].loadUrl();
-          setResolvedUrls((prev) => (prev[idx] ? prev : { ...prev, [idx]: url }));
-        } catch (err) {
-          console.error('Page decode error:', idx, err);
-        }
-      }
+      const targets = indices.filter(
+        (idx) =>
+          idx >= 0 &&
+          idx < pages.length &&
+          !resolvedUrls[idx] &&
+          !loadingIndicesRef.current.has(idx)
+      );
+      if (targets.length === 0) return;
+
+      for (const idx of targets) loadingIndicesRef.current.add(idx);
+
+      await Promise.all(
+        targets.map(async (idx) => {
+          try {
+            const url = await pages[idx].loadUrl();
+            // Pre-decode bitmap into memory & record natural dimensions before mounting <img>
+            await new Promise<void>((resolve) => {
+              const img = new Image();
+              img.crossOrigin = 'anonymous';
+              img.onload = async () => {
+                try {
+                  if (typeof img.decode === 'function') {
+                    await img.decode();
+                  }
+                } catch {
+                  // decode() may reject for SVG/data URLs in some engines; onload is sufficient
+                }
+                decodedImgsRef.current[idx] = img;
+                if (img.naturalWidth && img.naturalHeight) {
+                  setPageDims((prev) =>
+                    prev[idx]
+                      ? prev
+                      : { ...prev, [idx]: { width: img.naturalWidth, height: img.naturalHeight } }
+                  );
+                }
+                resolve();
+              };
+              img.onerror = () => resolve();
+              img.src = url;
+            });
+            setResolvedUrls((prev) => (prev[idx] ? prev : { ...prev, [idx]: url }));
+          } catch (err) {
+            console.error('Page decode error:', idx, err);
+          } finally {
+            loadingIndicesRef.current.delete(idx);
+          }
+        })
+      );
     },
     [pages, resolvedUrls]
   );
@@ -131,18 +172,19 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     if (pages.length === 0) return;
     if (settings.readingMode === 'webtoon') {
       const batch: number[] = [];
-      for (let i = Math.max(0, currentPage - 2); i <= Math.min(pages.length - 1, currentPage + 6); i++) {
+      for (let i = Math.max(0, currentPage - 2); i <= Math.min(pages.length - 1, currentPage + 8); i++) {
         batch.push(i);
       }
       ensurePagesLoaded(batch);
     } else {
       ensurePagesLoaded([
-        currentPage - 2,
-        currentPage - 1,
         currentPage,
         currentPage + 1,
         currentPage + 2,
         currentPage + 3,
+        currentPage + 4,
+        currentPage - 1,
+        currentPage - 2,
       ]);
     }
   }, [currentPage, pages, settings.readingMode, ensurePagesLoaded]);
@@ -1060,9 +1102,6 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
           >
             {pages.map((p) => {
               const url = resolvedUrls[p.index];
-              if (!url) {
-                ensurePagesLoaded([p.index]);
-              }
               return (
                 <div
                   key={p.index}
@@ -1095,14 +1134,14 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               type="button"
               aria-label={isRtl ? '下一页' : '上一页'}
               onClick={() => (isRtl ? goNext() : goPrev())}
-              className="fixed inset-y-16 left-0 z-10 w-1/4 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-start pl-4 transition-opacity pointer-events-auto"
+              className="reader-nav-zone fixed inset-y-16 left-0 z-10 w-1/4 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-start pl-4 transition-opacity pointer-events-auto"
             >
               <span className="rounded-full bg-black/60 p-2.5 text-white backdrop-blur-sm">
                 <ChevronLeft className="h-6 w-6" />
               </span>
             </button>
 
-            {/* Center Manga Spread / Page — edge-to-edge dynamic sizing & customizable double gap */}
+            {/* Center Manga Spread / Page — crisp instant swap, zero resize flicker */}
             <div
               onClick={() => setShowHud((v) => !v)}
               className="z-0 flex items-center justify-center"
@@ -1116,9 +1155,10 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                     src={url}
                     alt={`Page ${idx + 1}`}
                     referrerPolicy="no-referrer"
+                    decoding="sync"
                     onLoad={(e) => handleImageLoad(idx, e)}
                     style={getDynamicPageStyle(idx)}
-                    className="block shrink-0 shadow-2xl transition-[width,height] duration-150 ease-out"
+                    className="block shrink-0 shadow-2xl"
                   />
                 ) : (
                   <div
@@ -1136,7 +1176,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               type="button"
               aria-label={isRtl ? '上一页' : '下一页'}
               onClick={() => (isRtl ? goPrev() : goNext())}
-              className="fixed inset-y-16 right-0 z-10 w-1/4 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-end pr-4 transition-opacity pointer-events-auto"
+              className="reader-nav-zone fixed inset-y-16 right-0 z-10 w-1/4 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-end pr-4 transition-opacity pointer-events-auto"
             >
               <span className="rounded-full bg-black/60 p-2.5 text-white backdrop-blur-sm">
                 <ChevronRight className="h-6 w-6" />

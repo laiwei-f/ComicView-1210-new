@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { GalleryLibrary, MangaItem, StoredMangaRecord } from '../types/manga';
+import { GalleryLibrary, MangaItem, PortableSettingsBundle, StoredMangaRecord } from '../types/manga';
 import { isTauriEnv } from './localScanner';
 import { DEFAULT_LIBRARY, DEFAULT_LIBRARY_ID } from './storage';
 import { sanitizeCoverFileName } from './webpCover';
@@ -76,11 +76,37 @@ export async function ensureDataWorkspace(): Promise<void> {
 export async function persistLibraryRecords(
   items: MangaItem[],
   libraries: GalleryLibrary[],
-  activeLibraryId: string
+  activeLibraryId: string,
+  settings?: PortableSettingsBundle
 ): Promise<void> {
   const records = items.map(toStoredRecord);
 
-  // Persist to Browser IndexedDB
+  // In Tauri portable exe mode, persist 100% strictly to <exe_dir>/data*/manga_library.json
+  // and NEVER touch WebView2's shared IndexedDB so each exe version stays completely isolated.
+  if (isTauriEnv()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('save_manga_data_json', {
+        recordsJson: JSON.stringify(
+          {
+            version: 3,
+            updatedAt: Date.now(),
+            activeLibraryId,
+            libraries,
+            settings,
+            items: records,
+          },
+          null,
+          2
+        ),
+      });
+    } catch (err) {
+      console.error('Tauri save_manga_data_json failed:', err);
+    }
+    return;
+  }
+
+  // Browser IndexedDB persistence
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -96,34 +122,13 @@ export async function persistLibraryRecords(
   } catch (err) {
     console.error('IndexedDB persist records error:', err);
   }
-
-  // Persist to Tauri <exe_dir>/data/manga_library.json
-  if (isTauriEnv()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('save_manga_data_json', {
-        recordsJson: JSON.stringify(
-          {
-            version: 2,
-            updatedAt: Date.now(),
-            activeLibraryId,
-            libraries,
-            items: records,
-          },
-          null,
-          2
-        ),
-      });
-    } catch (err) {
-      console.error('Tauri save_manga_data_json failed:', err);
-    }
-  }
 }
 
 export async function loadPersistedLibraryState(): Promise<{
   records: StoredMangaRecord[];
   libraries?: GalleryLibrary[];
   activeLibraryId?: string;
+  settings?: Partial<PortableSettingsBundle>;
 }> {
   if (isTauriEnv()) {
     try {
@@ -142,12 +147,14 @@ export async function loadPersistedLibraryState(): Promise<{
             })),
             libraries: Array.isArray(parsed.libraries) && parsed.libraries.length > 0 ? parsed.libraries : undefined,
             activeLibraryId: typeof parsed.activeLibraryId === 'string' ? parsed.activeLibraryId : undefined,
+            settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : undefined,
           };
         }
       }
     } catch (err) {
       console.error('Tauri load_manga_data_json failed:', err);
     }
+    return { records: [] };
   }
 
   try {
@@ -167,18 +174,6 @@ export async function loadPersistedLibraryState(): Promise<{
 }
 
 export async function persistCoverWebp(coverFileName: string, bytes: Uint8Array): Promise<void> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_COVERS, 'readwrite');
-      tx.objectStore(STORE_COVERS).put(bytes, coverFileName);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch (err) {
-    console.error('IndexedDB cover save error:', err);
-  }
-
   if (isTauriEnv()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -189,6 +184,19 @@ export async function persistCoverWebp(coverFileName: string, bytes: Uint8Array)
     } catch (err) {
       console.error('Tauri save_cover_webp failed:', err);
     }
+    return;
+  }
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_COVERS, 'readwrite');
+      tx.objectStore(STORE_COVERS).put(bytes, coverFileName);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.error('IndexedDB cover save error:', err);
   }
 }
 
@@ -204,8 +212,9 @@ export async function loadCoverWebpUrl(coverFileName: string): Promise<string | 
         return URL.createObjectURL(blob);
       }
     } catch {
-      // fallback to IndexedDB
+      // cover not found in this exe's data/covers directory
     }
+    return undefined;
   }
 
   try {
@@ -231,6 +240,18 @@ export async function loadCoverWebpUrl(coverFileName: string): Promise<string | 
 export async function removePersistedCovers(coverFileNames: string[]): Promise<void> {
   if (coverFileNames.length === 0) return;
 
+  if (isTauriEnv()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      for (const name of coverFileNames) {
+        await invoke('delete_cover_webp', { coverFilename: name });
+      }
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -245,20 +266,19 @@ export async function removePersistedCovers(coverFileNames: string[]): Promise<v
   } catch {
     // ignore
   }
-
-  if (isTauriEnv()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      for (const name of coverFileNames) {
-        await invoke('delete_cover_webp', { coverFilename: name });
-      }
-    } catch {
-      // ignore
-    }
-  }
 }
 
 export async function clearAllDataStore(): Promise<void> {
+  if (isTauriEnv()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('clear_all_data_dir');
+    } catch (err) {
+      console.error('Tauri clear_all_data_dir failed:', err);
+    }
+    return;
+  }
+
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -270,15 +290,6 @@ export async function clearAllDataStore(): Promise<void> {
     });
   } catch {
     // ignore
-  }
-
-  if (isTauriEnv()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('clear_all_data_dir');
-    } catch (err) {
-      console.error('Tauri clear_all_data_dir failed:', err);
-    }
   }
 }
 
@@ -294,8 +305,9 @@ async function readCoverBytesForExport(item: MangaItem): Promise<Uint8Array | nu
       const buf = await invoke<ArrayBuffer>('read_cover_webp', { coverFilename: coverName });
       if (buf && buf.byteLength > 0) return new Uint8Array(buf);
     } catch {
-      // fallback
+      // ignore
     }
+    return null;
   }
 
   try {
@@ -326,7 +338,8 @@ async function readCoverBytesForExport(item: MangaItem): Promise<Uint8Array | nu
 
 export async function exportJsonAndCoversZip(
   items: MangaItem[],
-  libraries: GalleryLibrary[] = [DEFAULT_LIBRARY]
+  libraries: GalleryLibrary[] = [DEFAULT_LIBRARY],
+  settings?: PortableSettingsBundle
 ): Promise<number> {
   const zip = new JSZip();
   const dataFolder = zip.folder('data');
@@ -351,10 +364,11 @@ export async function exportJsonAndCoversZip(
     'manga_library.json',
     JSON.stringify(
       {
-        version: 2,
+        version: 3,
         exportedAt: new Date().toISOString(),
         totalItems: records.length,
         libraries,
+        settings,
         items: records,
       },
       null,

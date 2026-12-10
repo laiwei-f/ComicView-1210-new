@@ -44,6 +44,7 @@ import {
   GalleryLibrary,
   MangaItem,
   MangaUserOverride,
+  PortableSettingsBundle,
   ReaderSettings,
   SortOption,
   TagFilterState,
@@ -71,6 +72,7 @@ import {
   clearAllLocalStorageData,
   DEFAULT_LIBRARY,
   DEFAULT_LIBRARY_ID,
+  getCurrentAddedOrderSeed,
   loadActiveLibraryId,
   loadAppTheme,
   loadCardWidth,
@@ -80,6 +82,7 @@ import {
   loadOverrides,
   loadReaderSettings,
   loadShowDemo,
+  normalizeReaderSettings,
   saveActiveLibraryId,
   saveAllOverrides,
   saveAppTheme,
@@ -90,6 +93,7 @@ import {
   saveOverride,
   saveReaderSettings,
   saveShowDemo,
+  setAddedOrderSeed,
 } from './utils/storage';
 import { getNextThemeId, getThemeConfig } from './utils/themes';
 import { sanitizeCoverFileName } from './utils/webpCover';
@@ -203,7 +207,7 @@ export default function App() {
     });
   }, []);
 
-  // Load persisted data/manga_library.json, libraries & WebP covers on startup
+  // Load persisted data/manga_library.json, libraries, isolated settings & WebP covers on startup
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -218,7 +222,29 @@ export default function App() {
         setActiveLibraryId(loaded.activeLibraryId);
         saveActiveLibraryId(loaded.activeLibraryId);
       }
+      if (loaded.settings) {
+        const s = loaded.settings;
+        if (typeof s.showDemo === 'boolean') setShowDemo(s.showDemo);
+        if (Array.isArray(s.deletedIds)) setDeletedIds(s.deletedIds);
+        if (s.overrides && typeof s.overrides === 'object') setOverrides(s.overrides);
+        if (Array.isArray(s.customPresets)) setCustomPresets(s.customPresets);
+        if (s.readerSettings) setReaderSettings(normalizeReaderSettings(s.readerSettings));
+        if (s.appTheme === 'dark' || s.appTheme === 'paper' || s.appTheme === 'mist') {
+          setAppThemeId(s.appTheme);
+        }
+        if (typeof s.cardWidth === 'number' && Number.isFinite(s.cardWidth)) {
+          setCardWidth(Math.min(380, Math.max(170, s.cardWidth)));
+        }
+        if (typeof s.nextAddedOrder === 'number') {
+          setAddedOrderSeed(s.nextAddedOrder);
+        }
+      }
       if (loaded.records.length > 0) {
+        const maxOrder = loaded.records.reduce(
+          (max, rec) => (typeof rec.addedOrder === 'number' && rec.addedOrder > max ? rec.addedOrder : max),
+          1000
+        );
+        setAddedOrderSeed(maxOrder);
         const rehydrated = await rehydrateStoredRecords(loaded.records);
         if (!cancelled && rehydrated.length > 0) {
           setLocalItems(rehydrated);
@@ -338,7 +364,21 @@ export default function App() {
     [allLibrariesItems, activeLibraryId]
   );
 
-  // Persist JSON metadata & libraries whenever localItems, overrides, or libraries change
+  const portableSettingsBundle = useMemo<PortableSettingsBundle>(
+    () => ({
+      showDemo,
+      deletedIds,
+      overrides,
+      customPresets,
+      readerSettings,
+      appTheme: appThemeId,
+      cardWidth,
+      nextAddedOrder: getCurrentAddedOrderSeed(),
+    }),
+    [showDemo, deletedIds, overrides, customPresets, readerSettings, appThemeId, cardWidth]
+  );
+
+  // Persist JSON metadata, libraries & isolated settings whenever state changes
   useEffect(() => {
     if (!hasHydratedRef.current) return;
     const localWithOverrides = localItems.map((item) => {
@@ -358,8 +398,8 @@ export default function App() {
         isFavorite: ov.isFavorite ?? item.isFavorite,
       };
     });
-    persistLibraryRecords(localWithOverrides, libraries, activeLibraryId);
-  }, [localItems, overrides, libraries, activeLibraryId]);
+    persistLibraryRecords(localWithOverrides, libraries, activeLibraryId, portableSettingsBundle);
+  }, [localItems, overrides, libraries, activeLibraryId, portableSettingsBundle]);
 
   // Unique authors within active library
   const authorOptions = useMemo(() => {
@@ -517,6 +557,23 @@ export default function App() {
           .filter((i) => removeSet.has(i.id))
           .map((i) => i.coverFileName || sanitizeCoverFileName(i.id));
         setLocalItems((prev) => prev.filter((i) => !removeSet.has(i.id)));
+
+        const demoIdsToRemove = toRemove.filter((id) => id.startsWith('demo_'));
+        if (demoIdsToRemove.length > 0) {
+          setDeletedIds((prev) => {
+            const next = Array.from(new Set([...prev, ...demoIdsToRemove]));
+            saveDeletedIds(next);
+            return next;
+          });
+        }
+
+        setOverrides((prev) => {
+          const next = { ...prev };
+          for (const id of removeSet) delete next[id];
+          saveAllOverrides(next);
+          return next;
+        });
+
         await removePersistedCovers(coversToRemove);
       }
 
@@ -634,14 +691,14 @@ export default function App() {
       if (!target) return;
       const nextFav = !target.isFavorite;
       const nextLikes = nextFav ? target.likes + 1 : Math.max(0, target.likes - 1);
-      setOverrides(saveOverride(id, { isFavorite: nextFav, likes: nextLikes }));
+      setOverrides((prev) => saveOverride(id, { isFavorite: nextFav, likes: nextLikes }, prev));
     },
     [allLibrariesItems]
   );
 
   const handleSaveMetadata = useCallback(
     (id: string, patch: MangaUserOverride) => {
-      setOverrides(saveOverride(id, patch));
+      setOverrides((prev) => saveOverride(id, patch, prev));
       if (patch.libraryId) {
         setLocalItems((prev) =>
           prev.map((item) => (item.id === id ? { ...item, libraryId: patch.libraryId! } : item))
@@ -659,7 +716,7 @@ export default function App() {
       if (existing?.lastReadPage === pageIndex && existing?.isCompleted === nextCompleted) {
         return prev;
       }
-      return saveOverride(id, { lastReadPage: pageIndex, isCompleted: nextCompleted });
+      return saveOverride(id, { lastReadPage: pageIndex, isCompleted: nextCompleted }, prev);
     });
   }, []);
 
@@ -742,6 +799,64 @@ export default function App() {
     });
   }, []);
 
+  // 5-confirmation wipe single repository
+  const handleConfirmClearLibrary = useCallback(
+    async (targetLibId: string) => {
+      const targetLib = libraries.find((l) => l.id === targetLibId);
+      const idsToClear = allLibrariesItems
+        .filter((item) => item.libraryId === targetLibId)
+        .map((item) => item.id);
+
+      const idSet = new Set(idsToClear);
+      for (const item of localItems) {
+        const effLib = overrides[item.id]?.libraryId ?? item.libraryId ?? DEFAULT_LIBRARY_ID;
+        if (effLib === targetLibId) idSet.add(item.id);
+      }
+
+      if (idSet.size === 0) {
+        showToast(`画廊库「${targetLib?.name || '目标仓库'}」内暂无需要清空的作品`);
+        return;
+      }
+
+      const coversToRemove = localItems
+        .filter((item) => idSet.has(item.id))
+        .map((item) => item.coverFileName || sanitizeCoverFileName(item.id));
+
+      setLocalItems((prev) => prev.filter((item) => !idSet.has(item.id)));
+
+      const demoIdsToClear = Array.from(idSet).filter((id) => id.startsWith('demo_'));
+      if (demoIdsToClear.length > 0) {
+        setDeletedIds((prev) => {
+          const next = Array.from(new Set([...prev, ...demoIdsToClear]));
+          saveDeletedIds(next);
+          return next;
+        });
+      }
+
+      setOverrides((prev) => {
+        const next = { ...prev };
+        for (const id of idSet) delete next[id];
+        saveAllOverrides(next);
+        return next;
+      });
+
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of idSet) next.delete(id);
+        return next;
+      });
+      setSelectionMode(false);
+      if (targetLibId === activeLibraryId) {
+        setSelectedAuthor('ALL');
+      }
+      setReadingItemId((prev) => (prev && idSet.has(prev) ? null : prev));
+
+      await removePersistedCovers(coversToRemove);
+      showToast(`已清空画廊库「${targetLib?.name || '目标仓库'}」内的作品数据与 WebP 封面`);
+    },
+    [allLibrariesItems, libraries, localItems, overrides, activeLibraryId, showToast]
+  );
+
   // 5-confirmation wipe all data
   const handleConfirmClearAllData = useCallback(async () => {
     setLocalItems([]);
@@ -757,6 +872,7 @@ export default function App() {
     setCompletionFilter('all');
     setSearchQuery('');
     setShowDemo(true);
+    setReadingItemId(null);
     clearAllLocalStorageData();
     await clearAllDataStore();
     showToast('已彻底清空全部画廊库、JSON 记录与 WebP 封面缓存');
@@ -769,7 +885,11 @@ export default function App() {
       return;
     }
     try {
-      const exportedCoverCount = await exportJsonAndCoversZip(allLibrariesItems, libraries);
+      const exportedCoverCount = await exportJsonAndCoversZip(
+        allLibrariesItems,
+        libraries,
+        portableSettingsBundle
+      );
       if (exportedCoverCount >= 0) {
         showToast(`已导出 ${allLibrariesItems.length} 条 JSON 记录与 ${exportedCoverCount} 张 WebP 封面`);
       }
@@ -777,7 +897,7 @@ export default function App() {
       console.error('Export failed:', err);
       showToast('导出数据时发生错误');
     }
-  }, [allLibrariesItems, libraries, showToast]);
+  }, [allLibrariesItems, libraries, portableSettingsBundle, showToast]);
 
   // Import Folder into active library
   const handleImportFolder = async () => {
@@ -982,16 +1102,16 @@ export default function App() {
               </div>
             </div>
 
-            <nav className="flex items-center gap-6">
+            <nav className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab('gallery')}
                 style={{ color: activeTab === 'gallery' ? '#6E5BFF' : theme.textSecondary }}
-                className="relative py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 hover:opacity-85"
+                className="relative rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 hover:opacity-90"
               >
                 本地漫画画廊
                 {activeTab === 'gallery' && (
-                  <span className="absolute inset-x-0 -bottom-[13px] h-0.5 bg-[#6E5BFF]" />
+                  <span className="absolute inset-x-3 -bottom-[13px] h-0.5 rounded-full bg-[#6E5BFF]" />
                 )}
               </button>
 
@@ -999,12 +1119,12 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab('matrix')}
                 style={{ color: activeTab === 'matrix' ? '#6E5BFF' : theme.textSecondary }}
-                className="relative inline-flex items-center gap-1.5 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 hover:opacity-85"
+                className="relative inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 hover:opacity-90"
               >
                 <Filter className="h-3.5 w-3.5" />
                 标签矩阵
                 {activeTab === 'matrix' && (
-                  <span className="absolute inset-x-0 -bottom-[13px] h-0.5 bg-[#6E5BFF]" />
+                  <span className="absolute inset-x-3 -bottom-[13px] h-0.5 rounded-full bg-[#6E5BFF]" />
                 )}
               </button>
             </nav>
@@ -1126,7 +1246,9 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleSelectLibrary(lib.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 whitespace-nowrap"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 whitespace-nowrap ${
+                      isActive ? 'rounded-l-lg' : 'rounded-lg'
+                    }`}
                   >
                     <span>{lib.name}</span>
                     <span className="font-mono-tabular opacity-70">{count}</span>
@@ -1141,7 +1263,7 @@ export default function App() {
                           setRenamingLibId(lib.id);
                           setRenameLibName(lib.name);
                         }}
-                        className="rounded p-0.5 opacity-70 hover:opacity-100"
+                        className="rounded-md p-1 opacity-70 hover:opacity-100"
                       >
                         <Pencil className="h-3 w-3" />
                       </button>
@@ -1150,7 +1272,7 @@ export default function App() {
                           type="button"
                           title="删除此画廊库"
                           onClick={() => handleDeleteLibrary(lib.id)}
-                          className="rounded p-0.5 opacity-70 hover:text-rose-500 hover:opacity-100"
+                          className="rounded-md p-1 opacity-70 hover:text-rose-500 hover:opacity-100"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1294,7 +1416,7 @@ export default function App() {
                     type="button"
                     onClick={() => setSearchQuery('')}
                     style={{ color: theme.textMuted }}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 hover:opacity-100"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 hover:opacity-100"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1489,7 +1611,7 @@ export default function App() {
                       <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#5B46F6]/60 bg-[#5B46F6]/15 px-2.5 py-1 text-xs font-medium text-[#5B46F6]">
                         <User className="h-3 w-3" />
                         作者: {selectedAuthor}
-                        <button type="button" onClick={() => setSelectedAuthor('ALL')} className="ml-0.5">
+                        <button type="button" onClick={() => setSelectedAuthor('ALL')} className="ml-0.5 rounded-full p-0.5">
                           <X className="h-3 w-3" />
                         </button>
                       </span>
@@ -1498,7 +1620,7 @@ export default function App() {
                     {completionFilter !== 'all' && (
                       <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-500">
                         状态: {completionFilter === 'completed' ? '已看完' : completionFilter === 'reading' ? '在读' : '未读'}
-                        <button type="button" onClick={() => setCompletionFilter('all')} className="ml-0.5">
+                        <button type="button" onClick={() => setCompletionFilter('all')} className="ml-0.5 rounded-full p-0.5">
                           <X className="h-3 w-3" />
                         </button>
                       </span>
@@ -1515,7 +1637,7 @@ export default function App() {
                       >
                         {state === 'include' ? <Check className="h-3 w-3" /> : <Ban className="h-3 w-3" />}
                         {state === 'exclude' ? `排除: ${tag}` : tag}
-                        <button type="button" onClick={() => handleToggleTag(tag, state)} className="ml-0.5">
+                        <button type="button" onClick={() => handleToggleTag(tag, state)} className="ml-0.5 rounded-full p-0.5">
                           <X className="h-3 w-3" />
                         </button>
                       </span>
@@ -1641,7 +1763,7 @@ export default function App() {
                   onClick={() => setIsClearModalOpen(true)}
                   style={{ backgroundColor: theme.elevatedBg, borderColor: theme.borderColor }}
                   className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-rose-500 hover:border-rose-500/60 transition-colors whitespace-nowrap"
-                  title="清空全部数据（需连续点击 5 次确认）"
+                  title="清空单个仓库或全部数据（需连续点击 5 次确认）"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   清空数据
@@ -1913,7 +2035,11 @@ export default function App() {
 
       <ClearDataModal
         isOpen={isClearModalOpen}
+        libraries={libraries}
+        activeLibraryId={activeLibraryId}
+        libraryCounts={libraryCounts}
         onClose={() => setIsClearModalOpen(false)}
+        onConfirmClearLibrary={handleConfirmClearLibrary}
         onConfirmClearAll={handleConfirmClearAllData}
       />
 

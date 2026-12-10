@@ -26,6 +26,11 @@
     background-color: var(--app-canvas);
     color: var(--app-text);
   }
+
+  /* Buttons without an explicit rounded-* class default to a clean rounded rectangle */
+  button {
+    border-radius: 0.5rem;
+  }
 }
 
 .font-mono-tabular {
@@ -39,6 +44,50 @@
 
 .font-calligraphy {
   font-family: "Ma Shan Zheng", "STXingkai", "Xingkai SC", "FZXingKai-S04S", "KaiTi", "STKaiti", serif;
+}
+
+/* Interactive cursor & unified shape-conforming hover/press feedback */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a[href],
+select:not(:disabled),
+input[type="checkbox"]:not(:disabled),
+input[type="range"]:not(:disabled),
+label:has(input[type="checkbox"]:not(:disabled)) {
+  cursor: pointer;
+}
+
+button:disabled,
+select:disabled,
+input:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+button:not(:disabled):not(.reader-nav-zone) {
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 120ms ease,
+    filter 150ms ease,
+    opacity 150ms ease;
+}
+
+/* box-shadow strictly follows each button's own border-radius (or the 0.5rem rounded-rect default) */
+button:not(:disabled):not(.reader-nav-zone):hover {
+  filter: brightness(1.08);
+  box-shadow: 0 0 0 1.5px rgba(124, 108, 255, 0.58), 0 4px 12px rgba(15, 23, 42, 0.18);
+}
+
+html:not(.dark) button:not(:disabled):not(.reader-nav-zone):hover {
+  filter: brightness(0.96);
+  box-shadow: 0 0 0 1.5px rgba(91, 70, 246, 0.52), 0 3px 10px rgba(91, 70, 246, 0.12);
+}
+
+button:not(:disabled):not(.reader-nav-zone):active {
+  transform: scale(0.97);
 }
 
 @keyframes cover-breathe {
