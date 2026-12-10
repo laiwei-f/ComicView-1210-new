@@ -28,6 +28,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   zoom: 100,
   webtoonWidth: 860,
   doublePageGap: 0,
+  autoStitchSpread: true,
   coverOffset: true,
   bgColor: 'dark',
 };
@@ -129,7 +130,18 @@ export function loadReaderSettings(): ReaderSettings {
     const doublePageGap = Number.isFinite(rawGap)
       ? Math.min(64, Math.max(0, rawGap))
       : DEFAULT_READER_SETTINGS.doublePageGap;
-    return { ...DEFAULT_READER_SETTINGS, ...parsed, bgColor: bg, webtoonWidth, doublePageGap };
+    const autoStitchSpread =
+      typeof parsed.autoStitchSpread === 'boolean'
+        ? parsed.autoStitchSpread
+        : DEFAULT_READER_SETTINGS.autoStitchSpread;
+    return {
+      ...DEFAULT_READER_SETTINGS,
+      ...parsed,
+      bgColor: bg,
+      webtoonWidth,
+      doublePageGap,
+      autoStitchSpread,
+    };
   } catch {
     return DEFAULT_READER_SETTINGS;
   }

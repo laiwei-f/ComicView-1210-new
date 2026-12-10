@@ -14,12 +14,14 @@ import {
   Rows3,
   Scan,
   Settings2,
+  Sparkles,
   Square,
   Sun,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { MangaItem, MangaPageDescriptor, ReaderBg, ReaderSettings } from '../types/manga';
+import { detectSeamContinuity } from '../utils/spreadDetector';
 import { getNextThemeId, getThemeConfig } from '../utils/themes';
 
 interface MangaReaderProps {
@@ -44,6 +46,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   );
   const [resolvedUrls, setResolvedUrls] = useState<Record<number, string>>({});
   const [pageDims, setPageDims] = useState<Record<number, { width: number; height: number }>>({});
+  const [stitchResults, setStitchResults] = useState<Record<string, boolean>>({});
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight - 110 : 720,
@@ -57,6 +60,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const progressTrackRef = useRef<HTMLDivElement | null>(null);
   const webtoonRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const decodedImgsRef = useRef<Record<number, HTMLImageElement>>({});
   const wheelLockRef = useRef<number>(0);
   const programmaticScrollUntilRef = useRef<number>(0);
   const hasScrolledInitialWebtoonRef = useRef(false);
@@ -65,6 +69,8 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     let cancelled = false;
     setLoadingList(true);
     setPageDims({});
+    setStitchResults({});
+    decodedImgsRef.current = {};
     hasScrolledInitialWebtoonRef.current = false;
     item
       .loadPages()
@@ -131,6 +137,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       ensurePagesLoaded(batch);
     } else {
       ensurePagesLoaded([
+        currentPage - 2,
         currentPage - 1,
         currentPage,
         currentPage + 1,
@@ -139,6 +146,67 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       ]);
     }
   }, [currentPage, pages, settings.readingMode, ensurePagesLoaded]);
+
+  // Background seam continuity inspection for single-page auto-stitching
+  useEffect(() => {
+    if (settings.readingMode !== 'single' || !settings.autoStitchSpread || pages.length < 2) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadImg = (idx: number, url: string): Promise<HTMLImageElement | null> => {
+      const cached = decodedImgsRef.current[idx];
+      if (cached && cached.src === url && cached.complete && cached.naturalWidth > 0) {
+        return Promise.resolve(cached);
+      }
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          decodedImgsRef.current[idx] = img;
+          resolve(img);
+        };
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+    };
+
+    const candidateStarts = [currentPage, currentPage - 2, currentPage - 1].filter(
+      (idx) => idx >= 0 && idx + 1 < pages.length
+    );
+
+    (async () => {
+      for (const startIdx of candidateStarts) {
+        if (cancelled) return;
+        const key = `${settings.direction}:${startIdx}`;
+        if (stitchResults[key] !== undefined) continue;
+
+        const u1 = resolvedUrls[startIdx];
+        const u2 = resolvedUrls[startIdx + 1];
+        if (!u1 || !u2) continue;
+
+        const [img1, img2] = await Promise.all([loadImg(startIdx, u1), loadImg(startIdx + 1, u2)]);
+        if (cancelled || !img1 || !img2) continue;
+
+        const isMatch = detectSeamContinuity(img1, img2, settings.direction);
+        if (cancelled) return;
+        setStitchResults((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: isMatch }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    pages.length,
+    resolvedUrls,
+    currentPage,
+    settings.readingMode,
+    settings.autoStitchSpread,
+    settings.direction,
+    stitchResults,
+  ]);
 
   // Initial scroll restoration when entering webtoon mode
   useEffect(() => {
@@ -207,22 +275,32 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     };
   }, [settings.readingMode, pages.length]);
 
+  const isAutoStitchedCurrent = useMemo(() => {
+    if (settings.readingMode !== 'single' || !settings.autoStitchSpread) return false;
+    if (currentPage + 1 >= pages.length) return false;
+    return Boolean(stitchResults[`${settings.direction}:${currentPage}`]);
+  }, [settings.readingMode, settings.autoStitchSpread, settings.direction, currentPage, pages.length, stitchResults]);
+
   const spreadIndices = useMemo(() => {
     if (pages.length === 0) return [];
-    if (settings.readingMode === 'single') return [currentPage];
+    if (settings.readingMode === 'single') {
+      if (isAutoStitchedCurrent && currentPage + 1 < pages.length) {
+        const pair = [currentPage, currentPage + 1];
+        return settings.direction === 'rtl' ? [...pair].reverse() : pair;
+      }
+      return [currentPage];
+    }
     if (settings.coverOffset && currentPage === 0) return [0];
     const pair = [currentPage];
     if (currentPage + 1 < pages.length) pair.push(currentPage + 1);
     return settings.direction === 'rtl' ? [...pair].reverse() : pair;
-  }, [pages.length, settings.readingMode, settings.coverOffset, settings.direction, currentPage]);
+  }, [pages.length, settings.readingMode, settings.coverOffset, settings.direction, currentPage, isAutoStitchedCurrent]);
 
   // Report reading progress & completion whenever current page changes
   useEffect(() => {
     const total = pages.length || item.pageCount;
     if (total <= 0) return;
-    const reachesLastPage =
-      currentPage >= total - 1 ||
-      (settings.readingMode === 'double' && spreadIndices.includes(total - 1));
+    const reachesLastPage = currentPage >= total - 1 || spreadIndices.includes(total - 1);
     onProgressChange(item.id, currentPage, Boolean(item.isCompleted || reachesLastPage));
   }, [
     item.id,
@@ -230,16 +308,18 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     item.isCompleted,
     pages.length,
     currentPage,
-    settings.readingMode,
     spreadIndices,
     onProgressChange,
   ]);
 
   const stepSize = useMemo(() => {
+    if (settings.readingMode === 'single') {
+      return isAutoStitchedCurrent ? 2 : 1;
+    }
     if (settings.readingMode !== 'double') return 1;
     if (settings.coverOffset && currentPage === 0) return 1;
     return 2;
-  }, [settings.readingMode, settings.coverOffset, currentPage]);
+  }, [settings.readingMode, settings.coverOffset, currentPage, isAutoStitchedCurrent]);
 
   const goToPage = useCallback(
     (target: number) => {
@@ -260,12 +340,34 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
   const goPrev = useCallback(() => {
     if (pages.length === 0) return;
+    if (settings.readingMode === 'single') {
+      const prevOne = currentPage - 1;
+      if (
+        settings.autoStitchSpread &&
+        prevOne >= 1 &&
+        stitchResults[`${settings.direction}:${prevOne - 1}`]
+      ) {
+        goToPage(prevOne - 1);
+        return;
+      }
+      goToPage(prevOne);
+      return;
+    }
     if (settings.readingMode === 'double' && settings.coverOffset && currentPage === 1) {
       goToPage(0);
       return;
     }
     goToPage(currentPage - (settings.readingMode === 'double' ? 2 : 1));
-  }, [currentPage, settings.readingMode, settings.coverOffset, pages.length, goToPage]);
+  }, [
+    currentPage,
+    settings.readingMode,
+    settings.coverOffset,
+    settings.autoStitchSpread,
+    settings.direction,
+    stitchResults,
+    pages.length,
+    goToPage,
+  ]);
 
   const handleFitScreen = useCallback(() => {
     if (settings.readingMode === 'webtoon') {
@@ -402,17 +504,18 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     mist: 'bg-[#E3E7EE]',
   };
 
-  const activeDoubleGap =
-    settings.readingMode === 'double' && spreadIndices.length > 1
-      ? Math.max(0, settings.doublePageGap ?? 0)
-      : 0;
+  const activeDoubleGap = isAutoStitchedCurrent
+    ? 0
+    : settings.readingMode === 'double' && spreadIndices.length > 1
+    ? Math.max(0, settings.doublePageGap ?? 0)
+    : 0;
 
   // Compute dynamic display dimensions based on actual measured viewportSize, fitMode, zoom & natural image size
   const getDynamicPageStyle = useCallback(
     (idx: number): React.CSSProperties => {
       const availW = Math.max(160, viewportSize.width);
       const availH = Math.max(160, viewportSize.height);
-      const isDoubleSpread = settings.readingMode === 'double' && spreadIndices.length > 1;
+      const isDoubleSpread = spreadIndices.length > 1;
       const maxSlotW = isDoubleSpread
         ? Math.max(80, Math.floor((availW - activeDoubleGap) / 2))
         : availW;
@@ -459,19 +562,12 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         maxHeight: 'none',
       };
     },
-    [
-      viewportSize,
-      settings.readingMode,
-      settings.fitMode,
-      settings.zoom,
-      spreadIndices.length,
-      activeDoubleGap,
-      pageDims,
-    ]
+    [viewportSize, settings.fitMode, settings.zoom, spreadIndices.length, activeDoubleGap, pageDims]
   );
 
   const handleImageLoad = useCallback((idx: number, e: React.SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
+    decodedImgsRef.current[idx] = img;
     const natW = img.naturalWidth;
     const natH = img.naturalHeight;
     if (!natW || !natH) return;
@@ -483,8 +579,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   }, []);
 
   const totalCount = pages.length || item.pageCount;
-  const progressRatio = totalCount > 1 ? currentPage / (totalCount - 1) : 1;
+  const effectiveDisplayPage = isAutoStitchedCurrent ? Math.min(totalCount - 1, currentPage + 1) : currentPage;
+  const atEnd = currentPage >= pages.length - 1 || spreadIndices.includes(pages.length - 1);
+  const progressRatio = totalCount > 1 ? effectiveDisplayPage / (totalCount - 1) : 1;
   const progressPct = Math.round(progressRatio * 100);
+  const pageCounterText = isAutoStitchedCurrent
+    ? `${currentPage + 1}-${currentPage + 2} / ${totalCount}`
+    : `${currentPage + 1} / ${totalCount}`;
   const isRtl = settings.direction === 'rtl';
   const activeBgMeta = getThemeConfig(settings.bgColor);
   const webtoonDisplayWidth = Math.round(
@@ -524,7 +625,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="truncate text-sm font-semibold text-white">{item.title}</h2>
-                {(item.isCompleted || currentPage >= totalCount - 1) && (
+                {isAutoStitchedCurrent && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[#5B46F6]/30 border border-[#6E5BFF]/50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
+                    <Sparkles className="h-2.5 w-2.5" />
+                    自动拼页
+                  </span>
+                )}
+                {(item.isCompleted || atEnd) && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                     <CheckCircle2 className="h-3 w-3" />
                     已看完
@@ -532,11 +639,8 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                 )}
               </div>
               <p className="truncate text-xs text-slate-400">
-                {item.author} ·{' '}
-                <span className="font-mono-tabular">
-                  {currentPage + 1} / {totalCount}
-                </span>{' '}
-                · {settings.readingMode === 'webtoon' ? '条漫滚动' : '滚轮可翻页'}
+                {item.author} · <span className="font-mono-tabular">{pageCounterText}</span> ·{' '}
+                {settings.readingMode === 'webtoon' ? '条漫滚动' : '滚轮可翻页'}
               </p>
             </div>
           </div>
@@ -576,7 +680,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               </button>
             </div>
 
-            {/* Webtoon Custom Width Slider OR Direction Toggle */}
+            {/* Webtoon Custom Width Slider OR Direction Toggle + Auto-Stitch / Double Gap */}
             {settings.readingMode === 'webtoon' ? (
               <div className="hidden lg:flex items-center gap-2 rounded-lg border border-white/10 bg-[#14192A] px-2.5 py-1">
                 <span className="text-[11px] text-slate-400 whitespace-nowrap">页面宽度</span>
@@ -615,6 +719,27 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                 >
                   {isRtl ? '右翻 ←' : '左翻 →'}
                 </button>
+
+                {settings.readingMode === 'single' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        autoStitchSpread: !settings.autoStitchSpread,
+                      })
+                    }
+                    title="单页模式下自动识别相邻跨页并无缝拼接显示"
+                    className={`hidden lg:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      settings.autoStitchSpread
+                        ? 'border-[#5B46F6] bg-[#5B46F6]/25 text-indigo-200'
+                        : 'border-white/10 bg-[#14192A] text-slate-300 hover:bg-[#1D243B]'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    自动拼页
+                  </button>
+                )}
 
                 {settings.readingMode === 'double' && (
                   <div className="hidden lg:flex items-center gap-2 rounded-lg border border-white/10 bg-[#14192A] px-2.5 py-1">
@@ -833,6 +958,20 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                     </div>
                   </div>
 
+                  {settings.readingMode === 'single' && (
+                    <label className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 text-xs text-slate-300 cursor-pointer">
+                      <span>单页自动拼接跨页</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.autoStitchSpread}
+                        onChange={(e) =>
+                          onUpdateSettings({ ...settings, autoStitchSpread: e.target.checked })
+                        }
+                        className="accent-[#5B46F6]"
+                      />
+                    </label>
+                  )}
+
                   {settings.readingMode === 'double' && (
                     <div className="space-y-2.5 pt-1 border-t border-white/10">
                       <div>
@@ -1039,7 +1178,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             <button
               type="button"
               onClick={goNext}
-              disabled={currentPage >= pages.length - 1}
+              disabled={atEnd}
               className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
             >
               ← 下一页
@@ -1101,7 +1240,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
           </span>
 
           <span className="font-mono-tabular text-xs font-semibold text-slate-200 whitespace-nowrap">
-            {currentPage + 1} / {totalCount}
+            {pageCounterText}
           </span>
 
           {barIsRtl ? (
@@ -1117,7 +1256,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             <button
               type="button"
               onClick={goNext}
-              disabled={currentPage >= pages.length - 1}
+              disabled={atEnd}
               className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
             >
               下一页 →

@@ -54,6 +54,7 @@ export interface ReaderSettings {
   zoom: number;
   webtoonWidth: number;
   doublePageGap: number;
+  autoStitchSpread: boolean;
   coverOffset: boolean;
   bgColor: ReaderBg;
 }
