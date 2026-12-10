@@ -876,6 +876,13 @@ export default function App() {
     [readingItemId]
   );
 
+  const handleUpdateManualStitches = useCallback(
+    (id: string, next: Record<number, boolean>) => {
+      setOverrides((prev) => saveOverride(id, { manualStitches: next }, prev));
+    },
+    []
+  );
+
   const handleSaveAsDefaultReaderSettings = useCallback(
     (next: ReaderSettings) => {
       const normalized = normalizeReaderSettings(next);
@@ -2509,7 +2516,9 @@ export default function App() {
         <MangaReader
           item={readingItem}
           settings={readingItemSettings}
+          manualStitches={overrides[readingItem.id]?.manualStitches}
           onUpdateSettings={handleUpdateReadingItemSettings}
+          onUpdateManualStitches={handleUpdateManualStitches}
           onSaveAsDefaultSettings={handleSaveAsDefaultReaderSettings}
           onProgressChange={handleReaderProgress}
           onOpenLocalFolder={handleOpenLocalFolder}

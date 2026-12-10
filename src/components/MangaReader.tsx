@@ -7,17 +7,23 @@ import {
   Cloud,
   Columns2,
   Eye,
+  FlipHorizontal2,
+  FlipVertical2,
   FolderOpen,
   GalleryThumbnails,
+  Link2,
   Maximize2,
   Minimize2,
   Moon,
+  RotateCcw,
+  RotateCw,
   Rows3,
   Scan,
   Settings2,
   Sparkles,
   Square,
   Sun,
+  Unlink2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -28,7 +34,9 @@ import { getNextThemeId, getThemeConfig } from '../utils/themes';
 interface MangaReaderProps {
   item: MangaItem;
   settings: ReaderSettings;
+  manualStitches?: Record<number, boolean>;
   onUpdateSettings: (next: ReaderSettings) => void;
+  onUpdateManualStitches?: (id: string, next: Record<number, boolean>) => void;
   onSaveAsDefaultSettings?: (settings: ReaderSettings) => void;
   onProgressChange: (id: string, pageIndex: number, isCompleted: boolean) => void;
   onOpenLocalFolder?: (item: MangaItem) => void;
@@ -38,7 +46,9 @@ interface MangaReaderProps {
 export const MangaReader: React.FC<MangaReaderProps> = ({
   item,
   settings,
+  manualStitches,
   onUpdateSettings,
+  onUpdateManualStitches,
   onSaveAsDefaultSettings,
   onProgressChange,
   onOpenLocalFolder,
@@ -52,7 +62,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const [resolvedUrls, setResolvedUrls] = useState<Record<number, string>>({});
   const [pageDims, setPageDims] = useState<Record<number, { width: number; height: number }>>({});
   const [stitchResults, setStitchResults] = useState<Record<string, boolean>>({});
+  const [localManualStitches, setLocalManualStitches] = useState<Record<number, boolean>>({});
   const [spreadBrightnessMap, setSpreadBrightnessMap] = useState<Record<string, number>>({});
+  const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [flipH, setFlipH] = useState(false);
+  const [flipV, setFlipV] = useState(false);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight - 110 : 720,
@@ -97,6 +111,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     setPageDims({});
     setResolvedUrls({});
     setStitchResults({});
+    setLocalManualStitches({});
+    setSpreadBrightnessMap({});
+    setRotation(0);
+    setFlipH(false);
+    setFlipV(false);
     pagesRef.current = [];
     resolvedUrlsRef.current = {};
     pageDimsRef.current = {};
@@ -235,8 +254,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       }
       ensurePagesLoaded(priority, bg);
     } else {
+      const hasManualNext = (manualStitches ?? localManualStitches)[currentPage] === true;
       const priority =
-        settings.readingMode === 'double' || settings.autoStitchSpread
+        settings.readingMode === 'double' || settings.autoStitchSpread || hasManualNext
           ? [currentPage, currentPage + 1]
           : [currentPage];
       const bg = [
@@ -249,7 +269,15 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       ];
       ensurePagesLoaded(priority, bg);
     }
-  }, [currentPage, pages, settings.readingMode, settings.autoStitchSpread, ensurePagesLoaded]);
+  }, [
+    currentPage,
+    pages,
+    settings.readingMode,
+    settings.autoStitchSpread,
+    manualStitches,
+    localManualStitches,
+    ensurePagesLoaded,
+  ]);
 
   // Background seam continuity inspection for single-page auto-stitching (including upcoming pages)
   useEffect(() => {
@@ -385,16 +413,40 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     };
   }, [settings.readingMode, pages.length]);
 
-  const isAutoStitchedCurrent = useMemo(() => {
-    if (settings.readingMode !== 'single' || !settings.autoStitchSpread) return false;
-    if (currentPage + 1 >= pages.length) return false;
-    return Boolean(stitchResults[`${settings.direction}:${currentPage}`]);
-  }, [settings.readingMode, settings.autoStitchSpread, settings.direction, currentPage, pages.length, stitchResults]);
+  const effectiveManualStitches = manualStitches ?? localManualStitches;
+
+  const isStitchedAt = useCallback(
+    (startIdx: number): boolean => {
+      if (settings.readingMode !== 'single') return false;
+      if (startIdx < 0 || startIdx + 1 >= pages.length) return false;
+      const manualOverride = effectiveManualStitches[startIdx];
+      if (manualOverride !== undefined) return manualOverride;
+      if (!settings.autoStitchSpread) return false;
+      return Boolean(stitchResults[`${settings.direction}:${startIdx}`]);
+    },
+    [
+      settings.readingMode,
+      settings.autoStitchSpread,
+      settings.direction,
+      pages.length,
+      effectiveManualStitches,
+      stitchResults,
+    ]
+  );
+
+  const isCurrentStitched = useMemo(() => isStitchedAt(currentPage), [isStitchedAt, currentPage]);
+
+  const isManualStitchedCurrent = useMemo(() => {
+    if (settings.readingMode !== 'single' || currentPage + 1 >= pages.length) return false;
+    return effectiveManualStitches[currentPage] === true;
+  }, [settings.readingMode, currentPage, pages.length, effectiveManualStitches]);
+
+  const isAutoStitchedCurrent = isCurrentStitched && !isManualStitchedCurrent;
 
   const spreadIndices = useMemo(() => {
     if (pages.length === 0) return [];
     if (settings.readingMode === 'single') {
-      if (isAutoStitchedCurrent && currentPage + 1 < pages.length) {
+      if (isCurrentStitched && currentPage + 1 < pages.length) {
         const pair = [currentPage, currentPage + 1];
         return settings.direction === 'rtl' ? [...pair].reverse() : pair;
       }
@@ -404,7 +456,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     const pair = [currentPage];
     if (currentPage + 1 < pages.length) pair.push(currentPage + 1);
     return settings.direction === 'rtl' ? [...pair].reverse() : pair;
-  }, [pages.length, settings.readingMode, settings.coverOffset, settings.direction, currentPage, isAutoStitchedCurrent]);
+  }, [pages.length, settings.readingMode, settings.coverOffset, settings.direction, currentPage, isCurrentStitched]);
 
   const isTargetSpreadReady = useMemo(
     () => spreadIndices.length > 0 && spreadIndices.every((idx) => Boolean(resolvedUrls[idx])),
@@ -424,7 +476,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     return [];
   }, [isTargetSpreadReady, spreadIndices, resolvedUrls]);
 
-  // Automatic scan color/luminance balancing between spread halves to prevent visible color mismatch at the seam
+  // Automatic scan color/luminance balancing between spread halves (activeSpread[0] is always left, activeSpread[1] is always right)
   useEffect(() => {
     if (activeSpread.length !== 2) return;
     const [idxA, idxB] = activeSpread;
@@ -449,9 +501,8 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       const wB = imgB.naturalWidth;
       const hB = imgB.naturalHeight;
 
-      const isFirstLtr = settings.direction === 'ltr';
-      const sxA = isFirstLtr ? Math.max(0, wA - 2) : 0;
-      const sxB = isFirstLtr ? 0 : Math.max(0, wB - 2);
+      const sxA = Math.max(0, wA - 2);
+      const sxB = 0;
 
       const syA = Math.round(hA * 0.1);
       const shA = Math.round(hA * 0.8);
@@ -542,12 +593,59 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
   const stepSize = useMemo(() => {
     if (settings.readingMode === 'single') {
-      return isAutoStitchedCurrent ? 2 : 1;
+      return isCurrentStitched ? 2 : 1;
     }
     if (settings.readingMode !== 'double') return 1;
     if (settings.coverOffset && currentPage === 0) return 1;
     return 2;
-  }, [settings.readingMode, settings.coverOffset, currentPage, isAutoStitchedCurrent]);
+  }, [settings.readingMode, settings.coverOffset, currentPage, isCurrentStitched]);
+
+  const toggleManualStitch = useCallback(() => {
+    if (settings.readingMode !== 'single' || currentPage + 1 >= pages.length) return;
+    const nextVal = !isCurrentStitched;
+    const nextMap = { ...effectiveManualStitches, [currentPage]: nextVal };
+    if (onUpdateManualStitches) {
+      onUpdateManualStitches(item.id, nextMap);
+    } else {
+      setLocalManualStitches(nextMap);
+    }
+    if (nextVal) {
+      ensurePagesLoaded([currentPage, currentPage + 1], []);
+    }
+  }, [
+    settings.readingMode,
+    currentPage,
+    pages.length,
+    isCurrentStitched,
+    effectiveManualStitches,
+    onUpdateManualStitches,
+    item.id,
+    ensurePagesLoaded,
+  ]);
+
+  const hasManualStitchOverrides = Object.keys(effectiveManualStitches).length > 0;
+
+  const resetManualStitches = useCallback(() => {
+    if (onUpdateManualStitches) {
+      onUpdateManualStitches(item.id, {});
+    } else {
+      setLocalManualStitches({});
+    }
+  }, [onUpdateManualStitches, item.id]);
+
+  const rotateClockwise = useCallback(() => {
+    setRotation((prev) => (((prev + 90) % 360) as 0 | 90 | 180 | 270));
+  }, []);
+
+  const rotateCounterClockwise = useCallback(() => {
+    setRotation((prev) => (((prev + 270) % 360) as 0 | 90 | 180 | 270));
+  }, []);
+
+  const resetTransform = useCallback(() => {
+    setRotation(0);
+    setFlipH(false);
+    setFlipV(false);
+  }, []);
 
   const goToPage = useCallback(
     (target: number) => {
@@ -570,11 +668,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     if (pages.length === 0) return;
     if (settings.readingMode === 'single') {
       const prevOne = currentPage - 1;
-      if (
-        settings.autoStitchSpread &&
-        prevOne >= 1 &&
-        stitchResults[`${settings.direction}:${prevOne - 1}`]
-      ) {
+      if (prevOne >= 1 && isStitchedAt(prevOne - 1)) {
         goToPage(prevOne - 1);
         return;
       }
@@ -590,9 +684,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     currentPage,
     settings.readingMode,
     settings.coverOffset,
-    settings.autoStitchSpread,
-    settings.direction,
-    stitchResults,
+    isStitchedAt,
     pages.length,
     goToPage,
   ]);
@@ -674,9 +766,16 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     [settings, onUpdateSettings, goNext, goPrev]
   );
 
-  // Keyboard navigation
+  // Keyboard navigation & transform/stitch shortcuts
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
@@ -687,6 +786,26 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       }
       if (e.key === 'f' || e.key === 'F') {
         toggleFullscreen();
+        return;
+      }
+      if (e.key === 'r') {
+        rotateClockwise();
+        return;
+      }
+      if (e.key === 'R') {
+        if (e.shiftKey) {
+          rotateCounterClockwise();
+        } else {
+          rotateClockwise();
+        }
+        return;
+      }
+      if (e.key === 'm' || e.key === 'M') {
+        setFlipH((v) => !v);
+        return;
+      }
+      if (e.key === 's' || e.key === 'S') {
+        toggleManualStitch();
         return;
       }
       const keyIsRtl = settings.readingMode !== 'webtoon' && settings.direction === 'rtl';
@@ -709,7 +828,17 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [goNext, goPrev, onClose, settings.direction, settings.readingMode, toggleFullscreen]);
+  }, [
+    goNext,
+    goPrev,
+    onClose,
+    settings.direction,
+    settings.readingMode,
+    toggleFullscreen,
+    rotateClockwise,
+    rotateCounterClockwise,
+    toggleManualStitch,
+  ]);
 
   // Webtoon progress bar MUST progress strictly Left -> Right; Single/Double obeys reading direction
   const barIsRtl = settings.readingMode !== 'webtoon' && settings.direction === 'rtl';
@@ -732,51 +861,55 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     mist: 'bg-[#E3E7EE]',
   };
 
-  const activeDoubleGap = isAutoStitchedCurrent
+  const activeDoubleGap = isCurrentStitched
     ? 0
     : settings.readingMode === 'double' && spreadIndices.length > 1
     ? Math.max(0, settings.doublePageGap ?? 0)
     : 0;
 
-  // Compute dynamic display dimensions based on actual measured viewportSize, fitMode, zoom & natural image size
-  const getDynamicPageStyle = useCallback(
-    (idx: number): React.CSSProperties => {
+  const isRotated90or270 = rotation === 90 || rotation === 270;
+  const hasPageTransform = rotation !== 0 || flipH || flipV;
+  const pageTransformCss = useMemo(() => {
+    if (!hasPageTransform) return undefined;
+    const parts: string[] = [];
+    if (flipH) parts.push('scaleX(-1)');
+    if (flipV) parts.push('scaleY(-1)');
+    if (rotation !== 0) parts.push(`rotate(${rotation}deg)`);
+    return parts.join(' ');
+  }, [hasPageTransform, flipH, flipV, rotation]);
+
+  // Compute dynamic display dimensions (pre-transform) accounting for 90/270 deg viewport swap
+  const getDynamicPageDims = useCallback(
+    (idx: number): { width: number; height: number } | null => {
+      const dims = pageDims[idx];
+      if (!dims) return null;
+
       const availW = Math.max(160, viewportSize.width);
       const availH = Math.max(160, viewportSize.height);
+      const effAvailW = isRotated90or270 ? availH : availW;
+      const effAvailH = isRotated90or270 ? availW : availH;
+      const effFitMode = isRotated90or270
+        ? settings.fitMode === 'height'
+          ? 'width'
+          : settings.fitMode === 'width'
+          ? 'height'
+          : settings.fitMode
+        : settings.fitMode;
+
       const isDoubleSpread = spreadIndices.length > 1;
       const maxSlotW = isDoubleSpread
-        ? Math.max(80, Math.floor((availW - activeDoubleGap) / 2))
-        : availW;
+        ? Math.max(80, Math.floor((effAvailW - activeDoubleGap) / 2))
+        : effAvailW;
       const zoomFactor = settings.zoom / 100;
-      const dims = pageDims[idx];
-
-      if (!dims) {
-        if (settings.fitMode === 'contain' || settings.fitMode === 'height') {
-          return {
-            maxWidth: `${Math.floor(maxSlotW * zoomFactor)}px`,
-            maxHeight: `${Math.floor(availH * zoomFactor)}px`,
-            width: 'auto',
-            height: 'auto',
-            objectFit: 'contain',
-          };
-        }
-        if (settings.fitMode === 'width') {
-          return {
-            width: `${Math.floor(maxSlotW * zoomFactor)}px`,
-            height: 'auto',
-          };
-        }
-        return { width: 'auto', height: 'auto', maxWidth: 'none' };
-      }
 
       const { width: natW, height: natH } = dims;
       let baseScale = 1;
 
-      if (settings.fitMode === 'contain') {
-        baseScale = Math.min(maxSlotW / natW, availH / natH);
-      } else if (settings.fitMode === 'height') {
-        baseScale = availH / natH;
-      } else if (settings.fitMode === 'width') {
+      if (effFitMode === 'contain') {
+        baseScale = Math.min(maxSlotW / natW, effAvailH / natH);
+      } else if (effFitMode === 'height') {
+        baseScale = effAvailH / natH;
+      } else if (effFitMode === 'width') {
         baseScale = maxSlotW / natW;
       } else {
         baseScale = 1;
@@ -784,13 +917,53 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
       const finalScale = baseScale * zoomFactor;
       return {
-        width: `${Math.max(40, Math.floor(natW * finalScale))}px`,
-        height: `${Math.max(40, Math.floor(natH * finalScale))}px`,
-        maxWidth: 'none',
-        maxHeight: 'none',
+        width: Math.max(40, Math.floor(natW * finalScale)),
+        height: Math.max(40, Math.floor(natH * finalScale)),
       };
     },
-    [viewportSize, settings.fitMode, settings.zoom, spreadIndices.length, activeDoubleGap, pageDims]
+    [viewportSize, settings.fitMode, settings.zoom, spreadIndices.length, activeDoubleGap, pageDims, isRotated90or270]
+  );
+
+  const getDynamicPageStyle = useCallback(
+    (idx: number): React.CSSProperties => {
+      const computed = getDynamicPageDims(idx);
+      if (computed) {
+        return {
+          width: `${computed.width}px`,
+          height: `${computed.height}px`,
+          maxWidth: 'none',
+          maxHeight: 'none',
+        };
+      }
+
+      const availW = Math.max(160, viewportSize.width);
+      const availH = Math.max(160, viewportSize.height);
+      const effAvailW = isRotated90or270 ? availH : availW;
+      const effAvailH = isRotated90or270 ? availW : availH;
+      const isDoubleSpread = spreadIndices.length > 1;
+      const maxSlotW = isDoubleSpread
+        ? Math.max(80, Math.floor((effAvailW - activeDoubleGap) / 2))
+        : effAvailW;
+      const zoomFactor = settings.zoom / 100;
+
+      if (settings.fitMode === 'contain' || settings.fitMode === 'height') {
+        return {
+          maxWidth: `${Math.floor(maxSlotW * zoomFactor)}px`,
+          maxHeight: `${Math.floor(effAvailH * zoomFactor)}px`,
+          width: 'auto',
+          height: 'auto',
+          objectFit: 'contain',
+        };
+      }
+      if (settings.fitMode === 'width') {
+        return {
+          width: `${Math.floor(maxSlotW * zoomFactor)}px`,
+          height: 'auto',
+        };
+      }
+      return { width: 'auto', height: 'auto', maxWidth: 'none' };
+    },
+    [getDynamicPageDims, viewportSize, settings.fitMode, settings.zoom, spreadIndices.length, activeDoubleGap, isRotated90or270]
   );
 
   const handleImageLoad = useCallback((idx: number, e: React.SyntheticEvent<HTMLImageElement>) => {
@@ -807,11 +980,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   }, []);
 
   const totalCount = pages.length || item.pageCount;
-  const effectiveDisplayPage = isAutoStitchedCurrent ? Math.min(totalCount - 1, currentPage + 1) : currentPage;
+  const effectiveDisplayPage = isCurrentStitched ? Math.min(totalCount - 1, currentPage + 1) : currentPage;
   const atEnd = currentPage >= pages.length - 1 || spreadIndices.includes(pages.length - 1);
   const progressRatio = totalCount > 1 ? effectiveDisplayPage / (totalCount - 1) : 1;
   const progressPct = Math.round(progressRatio * 100);
-  const pageCounterText = isAutoStitchedCurrent
+  const pageCounterText = isCurrentStitched
     ? `${currentPage + 1}-${currentPage + 2} / ${totalCount}`
     : `${currentPage + 1} / ${totalCount}`;
   const isRtl = settings.direction === 'rtl';
@@ -864,12 +1037,17 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="truncate text-sm font-semibold text-white">{item.title}</h2>
-                {isAutoStitchedCurrent && (
+                {isManualStitchedCurrent ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                    <Link2 className="h-2.5 w-2.5" />
+                    手动拼页
+                  </span>
+                ) : isAutoStitchedCurrent ? (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[#5B46F6]/30 border border-[#6E5BFF]/50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
                     <Sparkles className="h-2.5 w-2.5" />
                     自动拼页
                   </span>
-                )}
+                ) : null}
                 {(item.isCompleted || atEnd) && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                     <CheckCircle2 className="h-3 w-3" />
@@ -960,24 +1138,53 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                 </button>
 
                 {settings.readingMode === 'single' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSettings({
-                        ...settings,
-                        autoStitchSpread: !settings.autoStitchSpread,
-                      })
-                    }
-                    title="单页模式下自动识别相邻跨页并无缝拼接显示"
-                    className={`hidden lg:inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      settings.autoStitchSpread
-                        ? 'border-[#5B46F6] bg-[#5B46F6]/25 text-indigo-200'
-                        : 'border-white/10 bg-[#14192A] text-slate-300 hover:bg-[#1D243B]'
-                    }`}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    自动拼页
-                  </button>
+                  <div className="hidden lg:flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          ...settings,
+                          autoStitchSpread: !settings.autoStitchSpread,
+                        })
+                      }
+                      title="单页模式下自动识别相邻跨页并无缝拼接显示（兼容低画质与裁切缺边）"
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        settings.autoStitchSpread
+                          ? 'border-[#5B46F6] bg-[#5B46F6]/25 text-indigo-200'
+                          : 'border-white/10 bg-[#14192A] text-slate-300 hover:bg-[#1D243B]'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      自动拼页
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleManualStitch}
+                      disabled={!isCurrentStitched && currentPage + 1 >= pages.length}
+                      title={
+                        isCurrentStitched
+                          ? '拆开当前拼接的跨页为单页 (快捷键 S)'
+                          : '手动将当前页与下一页拼合为跨页 (快捷键 S)'
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-35 ${
+                        isCurrentStitched
+                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                          : 'border-white/10 bg-[#14192A] text-slate-300 hover:bg-[#1D243B]'
+                      }`}
+                    >
+                      {isCurrentStitched ? (
+                        <>
+                          <Unlink2 className="h-3.5 w-3.5" />
+                          拆开拼页
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="h-3.5 w-3.5" />
+                          拼合下页
+                        </>
+                      )}
+                    </button>
+                  </div>
                 )}
 
                 {settings.readingMode === 'double' && (
@@ -1039,6 +1246,53 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                 <Scan className="h-3 w-3" />
                 适应画面
               </button>
+            </div>
+
+            {/* Rotate & Mirror Quick Controls */}
+            <div className="hidden xl:flex items-center gap-0.5 rounded-lg border border-white/10 bg-[#14192A] px-1 py-1">
+              <button
+                type="button"
+                onClick={rotateClockwise}
+                title={`顺时针旋转 90° (快捷键 R，当前 ${rotation}°)`}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium ${
+                  rotation !== 0
+                    ? 'bg-[#5B46F6]/30 text-indigo-200'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                {rotation !== 0 && <span className="font-mono-tabular">{rotation}°</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFlipH((v) => !v)}
+                title="水平镜像翻转 (快捷键 M)"
+                className={`rounded p-1 ${
+                  flipH ? 'bg-[#5B46F6]/30 text-indigo-200' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFlipV((v) => !v)}
+                title="垂直镜像翻转"
+                className={`rounded p-1 ${
+                  flipV ? 'bg-[#5B46F6]/30 text-indigo-200' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <FlipVertical2 className="h-3.5 w-3.5" />
+              </button>
+              {hasPageTransform && (
+                <button
+                  type="button"
+                  onClick={resetTransform}
+                  title="重置旋转与镜像"
+                  className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-white/10"
+                >
+                  重置
+                </button>
+              )}
             </div>
 
             <button
@@ -1197,18 +1451,113 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                     </div>
                   </div>
 
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-400">画面旋转与镜像</span>
+                      {hasPageTransform && (
+                        <button
+                          type="button"
+                          onClick={resetTransform}
+                          className="text-[11px] text-amber-300 hover:underline"
+                        >
+                          重置变换
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-4 gap-1">
+                      <button
+                        type="button"
+                        onClick={rotateCounterClockwise}
+                        title="逆时针旋转 90° (Shift+R)"
+                        className="inline-flex items-center justify-center gap-1 rounded bg-[#1B2235] py-1.5 text-[11px] text-slate-300 hover:bg-[#27304A]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        -90°
+                      </button>
+                      <button
+                        type="button"
+                        onClick={rotateClockwise}
+                        title="顺时针旋转 90° (R)"
+                        className={`inline-flex items-center justify-center gap-1 rounded py-1.5 text-[11px] ${
+                          rotation !== 0 ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300 hover:bg-[#27304A]'
+                        }`}
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        {rotation === 0 ? '+90°' : `${rotation}°`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFlipH((v) => !v)}
+                        title="水平镜像 (M)"
+                        className={`inline-flex items-center justify-center gap-1 rounded py-1.5 text-[11px] ${
+                          flipH ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300 hover:bg-[#27304A]'
+                        }`}
+                      >
+                        <FlipHorizontal2 className="h-3.5 w-3.5" />
+                        水平
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFlipV((v) => !v)}
+                        title="垂直镜像"
+                        className={`inline-flex items-center justify-center gap-1 rounded py-1.5 text-[11px] ${
+                          flipV ? 'bg-[#5B46F6] text-white' : 'bg-[#1B2235] text-slate-300 hover:bg-[#27304A]'
+                        }`}
+                      >
+                        <FlipVertical2 className="h-3.5 w-3.5" />
+                        垂直
+                      </button>
+                    </div>
+                  </div>
+
                   {settings.readingMode === 'single' && (
-                    <label className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 text-xs text-slate-300 cursor-pointer">
-                      <span>单页自动拼接跨页</span>
-                      <input
-                        type="checkbox"
-                        checked={settings.autoStitchSpread}
-                        onChange={(e) =>
-                          onUpdateSettings({ ...settings, autoStitchSpread: e.target.checked })
-                        }
-                        className="accent-[#5B46F6]"
-                      />
-                    </label>
+                    <div className="space-y-2 pt-2 border-t border-white/10">
+                      <label className="flex items-center justify-between gap-2 text-xs text-slate-300 cursor-pointer">
+                        <span>单页自动拼接跨页</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.autoStitchSpread}
+                          onChange={(e) =>
+                            onUpdateSettings({ ...settings, autoStitchSpread: e.target.checked })
+                          }
+                          className="accent-[#5B46F6]"
+                        />
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={toggleManualStitch}
+                          disabled={!isCurrentStitched && currentPage + 1 >= pages.length}
+                          className={`flex-1 inline-flex items-center justify-center gap-1 rounded py-1.5 text-[11px] font-medium disabled:opacity-35 ${
+                            isCurrentStitched
+                              ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                              : 'bg-[#1B2235] text-slate-200 hover:bg-[#27304A]'
+                          }`}
+                        >
+                          {isCurrentStitched ? (
+                            <>
+                              <Unlink2 className="h-3.5 w-3.5" />
+                              拆开当前页 (S)
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="h-3.5 w-3.5" />
+                              手动拼合下页 (S)
+                            </>
+                          )}
+                        </button>
+                        {hasManualStitchOverrides && (
+                          <button
+                            type="button"
+                            onClick={resetManualStitches}
+                            title="清空本作所有手动拼页修正记录"
+                            className="rounded bg-[#1B2235] px-2 py-1.5 text-[11px] text-slate-400 hover:bg-[#27304A] hover:text-white"
+                          >
+                            重置拼页
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
 
                   {settings.readingMode === 'double' && (
@@ -1317,6 +1666,10 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             {pages.map((p) => {
               const url = resolvedUrls[p.index];
               const dims = pageDims[p.index];
+              const rotatedSlotH =
+                isRotated90or270 && dims
+                  ? Math.max(40, Math.round(webtoonDisplayWidth * (dims.width / dims.height)))
+                  : null;
               return (
                 <div
                   key={p.index}
@@ -1326,18 +1679,51 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                   className="flex w-full justify-center m-0 p-0"
                 >
                   {url ? (
-                    <img
-                      src={url}
-                      alt={p.name}
-                      referrerPolicy="no-referrer"
-                      decoding="sync"
-                      draggable={false}
-                      onLoad={(e) => handleImageLoad(p.index, e)}
-                      className="block w-full h-auto m-0 p-0 select-none"
-                    />
+                    rotatedSlotH !== null ? (
+                      <div
+                        style={{ width: `${webtoonDisplayWidth}px`, height: `${rotatedSlotH}px` }}
+                        className="flex items-center justify-center overflow-hidden m-0 p-0"
+                      >
+                        <img
+                          src={url}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          decoding="sync"
+                          draggable={false}
+                          onLoad={(e) => handleImageLoad(p.index, e)}
+                          style={{
+                            width: `${rotatedSlotH}px`,
+                            height: `${webtoonDisplayWidth}px`,
+                            maxWidth: 'none',
+                            maxHeight: 'none',
+                            transform: pageTransformCss,
+                          }}
+                          className="block shrink-0 m-0 p-0 select-none"
+                        />
+                      </div>
+                    ) : (
+                      <img
+                        src={url}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        decoding="sync"
+                        draggable={false}
+                        onLoad={(e) => handleImageLoad(p.index, e)}
+                        style={pageTransformCss ? { transform: pageTransformCss } : undefined}
+                        className="block w-full h-auto m-0 p-0 select-none"
+                      />
+                    )
                   ) : (
                     <div
-                      style={dims ? { aspectRatio: `${dims.width} / ${dims.height}` } : undefined}
+                      style={
+                        dims
+                          ? {
+                              aspectRatio: isRotated90or270
+                                ? `${dims.height} / ${dims.width}`
+                                : `${dims.width} / ${dims.height}`,
+                            }
+                          : undefined
+                      }
                       className={`flex w-full items-center justify-center border-y border-white/10 bg-white/5 text-xs text-slate-400 ${
                         dims ? '' : 'h-96'
                       }`}
@@ -1371,62 +1757,116 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             </button>
 
             {/* Center Manga Spread / Page — kept-alive GPU-warmed pool for zero-flicker page flips */}
-            <div
-              onClick={() => setShowHud((v) => !v)}
-              className="z-0 flex items-center justify-center"
-              style={{ gap: `${activeDoubleGap}px` }}
-            >
-              {activeSpread.length === 0 ? (
-                <div className="flex h-[70vh] w-[50vh] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400">
-                  正在解码第 {currentPage + 1} 页...
-                </div>
-              ) : (
-                renderPoolIndices.map((idx) => {
-                  const url = resolvedUrls[idx];
-                  if (!url) return null;
-                  const posInSpread = activeSpread.indexOf(idx);
-                  const isVisible = posInSpread !== -1;
-                  const spreadKey = activeSpread.length === 2 ? `${activeSpread[0]}-${activeSpread[1]}` : '';
-                  const brightnessRatio = (posInSpread === 1 && spreadKey && spreadBrightnessMap[spreadKey]) ? spreadBrightnessMap[spreadKey] : 1;
-                  const dynStyle = getDynamicPageStyle(idx);
+            {(() => {
+              const spreadKey = activeSpread.length === 2 ? `${activeSpread[0]}-${activeSpread[1]}` : '';
+              let rawSpreadW = 0;
+              let rawSpreadH = 0;
+              let allSpreadDimsKnown = activeSpread.length > 0;
 
-                  return (
-                    <img
-                      key={idx}
-                      src={url}
-                      alt={isVisible ? `Page ${idx + 1}` : ''}
-                      aria-hidden={!isVisible}
-                      referrerPolicy="no-referrer"
-                      decoding="sync"
-                      draggable={false}
-                      onLoad={(e) => handleImageLoad(idx, e)}
-                      style={
-                        isVisible
-                          ? {
-                              ...dynStyle,
-                              order: posInSpread,
-                              ...(brightnessRatio !== 1 ? { filter: `brightness(${brightnessRatio})` } : {}),
-                            }
-                          : {
-                              ...dynStyle,
-                              position: 'fixed',
-                              left: 0,
-                              top: 0,
-                              opacity: 0,
-                              pointerEvents: 'none',
-                              zIndex: -1,
-                            }
-                      }
-                      className={
-                        isVisible
-                          ? `block shrink-0 select-none ${spreadIndices.length > 1 ? '' : 'shadow-2xl'}`
-                          : 'block shrink-0 select-none'
-                      }
-                    />
-                  );
-                })
-              )}
-            </div>
+              for (let i = 0; i < activeSpread.length; i++) {
+                const d = getDynamicPageDims(activeSpread[i]);
+                if (!d) {
+                  allSpreadDimsKnown = false;
+                  break;
+                }
+                rawSpreadW += d.width;
+                if (d.height > rawSpreadH) rawSpreadH = d.height;
+              }
+              if (allSpreadDimsKnown && activeSpread.length > 1) {
+                rawSpreadW += activeDoubleGap * (activeSpread.length - 1);
+              }
+
+              const stageBoxStyle: React.CSSProperties | undefined =
+                hasPageTransform && allSpreadDimsKnown
+                  ? {
+                      width: `${isRotated90or270 ? rawSpreadH : rawSpreadW}px`,
+                      height: `${isRotated90or270 ? rawSpreadW : rawSpreadH}px`,
+                    }
+                  : undefined;
+
+              return (
+                <>
+                  <div
+                    onClick={() => setShowHud((v) => !v)}
+                    style={stageBoxStyle}
+                    className="z-0 flex items-center justify-center shrink-0"
+                  >
+                    <div
+                      className="flex items-center justify-center shrink-0"
+                      style={{
+                        gap: `${activeDoubleGap}px`,
+                        ...(pageTransformCss
+                          ? { transform: pageTransformCss, transformOrigin: 'center center' }
+                          : {}),
+                      }}
+                    >
+                      {activeSpread.length === 0 ? (
+                        <div className="flex h-[70vh] w-[50vh] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400">
+                          正在解码第 {currentPage + 1} 页...
+                        </div>
+                      ) : (
+                        activeSpread.map((idx, posInSpread) => {
+                          const url = resolvedUrls[idx];
+                          if (!url) return null;
+                          const brightnessRatio =
+                            posInSpread === 1 && spreadKey && spreadBrightnessMap[spreadKey]
+                              ? spreadBrightnessMap[spreadKey]
+                              : 1;
+                          const dynStyle = getDynamicPageStyle(idx);
+
+                          return (
+                            <img
+                              key={idx}
+                              src={url}
+                              alt={`Page ${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              decoding="sync"
+                              draggable={false}
+                              onLoad={(e) => handleImageLoad(idx, e)}
+                              style={{
+                                ...dynStyle,
+                                ...(brightnessRatio !== 1 ? { filter: `brightness(${brightnessRatio})` } : {}),
+                              }}
+                              className={`block shrink-0 select-none ${spreadIndices.length > 1 ? '' : 'shadow-2xl'}`}
+                            />
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Offscreen GPU-warmed pool for adjacent pre-decoded pages */}
+                  {renderPoolIndices
+                    .filter((idx) => !activeSpread.includes(idx))
+                    .map((idx) => {
+                      const url = resolvedUrls[idx];
+                      if (!url) return null;
+                      return (
+                        <img
+                          key={`pool-${idx}`}
+                          src={url}
+                          alt=""
+                          aria-hidden
+                          referrerPolicy="no-referrer"
+                          decoding="sync"
+                          draggable={false}
+                          onLoad={(e) => handleImageLoad(idx, e)}
+                          style={{
+                            ...getDynamicPageStyle(idx),
+                            position: 'fixed',
+                            left: 0,
+                            top: 0,
+                            opacity: 0,
+                            pointerEvents: 'none',
+                            zIndex: -1,
+                          }}
+                          className="block shrink-0 select-none"
+                        />
+                      );
+                    })}
+                </>
+              );
+            })()}
 
             {/* Click Right Zone */}
             <button

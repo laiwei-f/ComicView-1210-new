@@ -128,6 +128,7 @@ export interface MangaUserOverride {
   isFavorite?: boolean;
   customCoverFileName?: string;
   readerSettings?: ReaderSettings;
+  manualStitches?: Record<number, boolean>;
 }
 
 export interface FilterPreset {
