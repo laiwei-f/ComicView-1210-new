@@ -52,6 +52,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const [resolvedUrls, setResolvedUrls] = useState<Record<number, string>>({});
   const [pageDims, setPageDims] = useState<Record<number, { width: number; height: number }>>({});
   const [stitchResults, setStitchResults] = useState<Record<string, boolean>>({});
+  const [spreadBrightnessMap, setSpreadBrightnessMap] = useState<Record<string, number>>({});
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight - 110 : 720,
@@ -315,6 +316,8 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     stitchResults,
   ]);
 
+
+
   // Initial scroll restoration when entering webtoon mode
   useEffect(() => {
     if (settings.readingMode !== 'webtoon' || loadingList || pages.length === 0) return;
@@ -420,6 +423,79 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     }
     return [];
   }, [isTargetSpreadReady, spreadIndices, resolvedUrls]);
+
+  // Automatic scan color/luminance balancing between spread halves to prevent visible color mismatch at the seam
+  useEffect(() => {
+    if (activeSpread.length !== 2) return;
+    const [idxA, idxB] = activeSpread;
+    const key = `${idxA}-${idxB}`;
+    if (spreadBrightnessMap[key] !== undefined) return;
+
+    const imgA = decodedImgsRef.current[idxA];
+    const imgB = decodedImgsRef.current[idxB];
+    if (!imgA || !imgB || !imgA.complete || !imgB.complete || !imgA.naturalWidth || !imgB.naturalWidth) {
+      return;
+    }
+
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 2;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+
+      const wA = imgA.naturalWidth;
+      const hA = imgA.naturalHeight;
+      const wB = imgB.naturalWidth;
+      const hB = imgB.naturalHeight;
+
+      const isFirstLtr = settings.direction === 'ltr';
+      const sxA = isFirstLtr ? Math.max(0, wA - 2) : 0;
+      const sxB = isFirstLtr ? 0 : Math.max(0, wB - 2);
+
+      const syA = Math.round(hA * 0.1);
+      const shA = Math.round(hA * 0.8);
+      const syB = Math.round(hB * 0.1);
+      const shB = Math.round(hB * 0.8);
+
+      ctx.clearRect(0, 0, 2, 64);
+      ctx.drawImage(imgA, sxA, syA, 2, shA, 0, 0, 1, 64);
+      ctx.drawImage(imgB, sxB, syB, 2, shB, 1, 0, 1, 64);
+
+      const data = ctx.getImageData(0, 0, 2, 64).data;
+      let sumA = 0;
+      let sumB = 0;
+      let count = 0;
+
+      for (let y = 0; y < 64; y++) {
+        const offA = y * 8;
+        const offB = offA + 4;
+        const lA = 0.299 * data[offA] + 0.587 * data[offA + 1] + 0.114 * data[offA + 2];
+        const lB = 0.299 * data[offB] + 0.587 * data[offB + 1] + 0.114 * data[offB + 2];
+        if (lA > 15 && lA < 245 && lB > 15 && lB < 245) {
+          sumA += lA;
+          sumB += lB;
+          count++;
+        }
+      }
+
+      if (count > 16 && sumB > 0) {
+        const avgA = sumA / count;
+        const avgB = sumB / count;
+        let ratio = avgA / avgB;
+        ratio = Math.max(0.92, Math.min(1.08, ratio));
+        if (Math.abs(ratio - 1) > 0.012) {
+          setSpreadBrightnessMap((prev) => ({ ...prev, [key]: ratio }));
+        } else {
+          setSpreadBrightnessMap((prev) => ({ ...prev, [key]: 1 }));
+        }
+      } else {
+        setSpreadBrightnessMap((prev) => ({ ...prev, [key]: 1 }));
+      }
+    } catch {
+      setSpreadBrightnessMap((prev) => ({ ...prev, [key]: 1 }));
+    }
+  }, [activeSpread, settings.direction, spreadBrightnessMap]);
 
   // Keep active spread + adjacent pre-decoded pages mounted in the DOM so flipping has zero mount/GPU flicker
   const renderPoolIndices = useMemo(() => {
@@ -1297,9 +1373,19 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             {/* Center Manga Spread / Page — kept-alive GPU-warmed pool for zero-flicker page flips */}
             <div
               onClick={() => setShowHud((v) => !v)}
-              className="z-0 flex items-center justify-center"
+              className="z-0 flex items-center justify-center relative"
               style={{ gap: `${activeDoubleGap}px` }}
             >
+              {activeSpread.length === 2 && (
+                <div
+                  className="absolute inset-y-0 pointer-events-none z-10 w-8 -ml-4 flex items-center justify-center"
+                  style={{
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    background: 'linear-gradient(90deg, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.05) 50%, rgba(0,0,0,0.22) 100%)',
+                  }}
+                />
+              )}
               {activeSpread.length === 0 ? (
                 <div className="flex h-[70vh] w-[50vh] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400">
                   正在解码第 {currentPage + 1} 页...
@@ -1310,6 +1396,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                   if (!url) return null;
                   const posInSpread = activeSpread.indexOf(idx);
                   const isVisible = posInSpread !== -1;
+                  const spreadKey = activeSpread.length === 2 ? `${activeSpread[0]}-${activeSpread[1]}` : '';
+                  const brightnessRatio = (posInSpread === 1 && spreadKey && spreadBrightnessMap[spreadKey]) ? spreadBrightnessMap[spreadKey] : 1;
+                  const dynStyle = getDynamicPageStyle(idx);
 
                   return (
                     <img
@@ -1323,9 +1412,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                       onLoad={(e) => handleImageLoad(idx, e)}
                       style={
                         isVisible
-                          ? { ...getDynamicPageStyle(idx), order: posInSpread }
+                          ? {
+                              ...dynStyle,
+                              order: posInSpread,
+                              ...(brightnessRatio !== 1 ? { filter: `brightness(${brightnessRatio})` } : {}),
+                            }
                           : {
-                              ...getDynamicPageStyle(idx),
+                              ...dynStyle,
                               position: 'fixed',
                               left: 0,
                               top: 0,
