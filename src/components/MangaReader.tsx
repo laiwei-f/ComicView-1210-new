@@ -1373,19 +1373,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             {/* Center Manga Spread / Page — kept-alive GPU-warmed pool for zero-flicker page flips */}
             <div
               onClick={() => setShowHud((v) => !v)}
-              className="z-0 flex items-center justify-center relative"
+              className="z-0 flex items-center justify-center"
               style={{ gap: `${activeDoubleGap}px` }}
             >
-              {activeSpread.length === 2 && (
-                <div
-                  className="absolute inset-y-0 pointer-events-none z-10 w-8 -ml-4 flex items-center justify-center"
-                  style={{
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    background: 'linear-gradient(90deg, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.05) 50%, rgba(0,0,0,0.22) 100%)',
-                  }}
-                />
-              )}
               {activeSpread.length === 0 ? (
                 <div className="flex h-[70vh] w-[50vh] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-xs text-slate-400">
                   正在解码第 {currentPage + 1} 页...
