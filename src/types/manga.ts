@@ -115,6 +115,13 @@ export interface StoredMangaRecord {
   coverFileName?: string;
 }
 
+export interface PageBookmark {
+  pageIndex: number;
+  note?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface MangaUserOverride {
   libraryId?: string;
   title?: string;
@@ -129,6 +136,7 @@ export interface MangaUserOverride {
   customCoverFileName?: string;
   readerSettings?: ReaderSettings;
   manualStitches?: Record<number, boolean>;
+  pageBookmarks?: Record<number, PageBookmark>;
 }
 
 export interface FilterPreset {

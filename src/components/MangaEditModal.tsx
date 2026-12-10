@@ -233,7 +233,7 @@ export const MangaEditModal: React.FC<MangaEditModalProps> = ({
           <div className="min-w-0 pr-3">
             <h3 className="text-base font-semibold">编辑作品元数据、封面与标签</h3>
             <p style={{ color: 'var(--app-text-muted)' }} className="mt-0.5 font-mono-tabular text-xs">
-              {item.code} · {item.pageCount}P
+              {item.language} · {item.pageCount}P
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">

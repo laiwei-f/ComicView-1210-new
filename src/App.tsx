@@ -46,6 +46,7 @@ import {
   GalleryLibrary,
   MangaItem,
   MangaUserOverride,
+  PageBookmark,
   PortableSettingsBundle,
   ReaderSettings,
   SortOption,
@@ -879,6 +880,13 @@ export default function App() {
   const handleUpdateManualStitches = useCallback(
     (id: string, next: Record<number, boolean>) => {
       setOverrides((prev) => saveOverride(id, { manualStitches: next }, prev));
+    },
+    []
+  );
+
+  const handleUpdatePageBookmarks = useCallback(
+    (id: string, next: Record<number, PageBookmark>) => {
+      setOverrides((prev) => saveOverride(id, { pageBookmarks: next }, prev));
     },
     []
   );
@@ -2517,8 +2525,10 @@ export default function App() {
           item={readingItem}
           settings={readingItemSettings}
           manualStitches={overrides[readingItem.id]?.manualStitches}
+          pageBookmarks={overrides[readingItem.id]?.pageBookmarks}
           onUpdateSettings={handleUpdateReadingItemSettings}
           onUpdateManualStitches={handleUpdateManualStitches}
+          onUpdatePageBookmarks={handleUpdatePageBookmarks}
           onSaveAsDefaultSettings={handleSaveAsDefaultReaderSettings}
           onProgressChange={handleReaderProgress}
           onOpenLocalFolder={handleOpenLocalFolder}

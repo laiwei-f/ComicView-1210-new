@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +18,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  NotebookPen,
   RotateCcw,
   RotateCw,
   Rows3,
@@ -23,11 +27,13 @@ import {
   Sparkles,
   Square,
   Sun,
+  Trash2,
   Unlink2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { MangaItem, MangaPageDescriptor, ReaderBg, ReaderSettings } from '../types/manga';
+import { MangaItem, MangaPageDescriptor, PageBookmark, ReaderBg, ReaderSettings } from '../types/manga';
 import { detectSeamContinuity } from '../utils/spreadDetector';
 import { getNextThemeId, getThemeConfig } from '../utils/themes';
 
@@ -35,8 +41,10 @@ interface MangaReaderProps {
   item: MangaItem;
   settings: ReaderSettings;
   manualStitches?: Record<number, boolean>;
+  pageBookmarks?: Record<number, PageBookmark>;
   onUpdateSettings: (next: ReaderSettings) => void;
   onUpdateManualStitches?: (id: string, next: Record<number, boolean>) => void;
+  onUpdatePageBookmarks?: (id: string, next: Record<number, PageBookmark>) => void;
   onSaveAsDefaultSettings?: (settings: ReaderSettings) => void;
   onProgressChange: (id: string, pageIndex: number, isCompleted: boolean) => void;
   onOpenLocalFolder?: (item: MangaItem) => void;
@@ -47,8 +55,10 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   item,
   settings,
   manualStitches,
+  pageBookmarks,
   onUpdateSettings,
   onUpdateManualStitches,
+  onUpdatePageBookmarks,
   onSaveAsDefaultSettings,
   onProgressChange,
   onOpenLocalFolder,
@@ -63,6 +73,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const [pageDims, setPageDims] = useState<Record<number, { width: number; height: number }>>({});
   const [stitchResults, setStitchResults] = useState<Record<string, boolean>>({});
   const [localManualStitches, setLocalManualStitches] = useState<Record<number, boolean>>({});
+  const [localPageBookmarks, setLocalPageBookmarks] = useState<Record<number, PageBookmark>>({});
   const [spreadBrightnessMap, setSpreadBrightnessMap] = useState<Record<string, number>>({});
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [flipH, setFlipH] = useState(false);
@@ -74,9 +85,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const [showHud, setShowHud] = useState(true);
   const [showThumbs, setShowThumbs] = useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [showBookmarkPanel, setShowBookmarkPanel] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [noteSavedFlash, setNoteSavedFlash] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const progressTrackRef = useRef<HTMLDivElement | null>(null);
   const webtoonRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -112,10 +127,12 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     setResolvedUrls({});
     setStitchResults({});
     setLocalManualStitches({});
+    setLocalPageBookmarks({});
     setSpreadBrightnessMap({});
     setRotation(0);
     setFlipH(false);
     setFlipV(false);
+    setShowBookmarkPanel(false);
     pagesRef.current = [];
     resolvedUrlsRef.current = {};
     pageDimsRef.current = {};
@@ -647,6 +664,90 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     setFlipV(false);
   }, []);
 
+  const effectiveBookmarks = pageBookmarks ?? localPageBookmarks;
+
+  const commitPageBookmarks = useCallback(
+    (next: Record<number, PageBookmark>) => {
+      if (onUpdatePageBookmarks) {
+        onUpdatePageBookmarks(item.id, next);
+      } else {
+        setLocalPageBookmarks(next);
+      }
+    },
+    [onUpdatePageBookmarks, item.id]
+  );
+
+  const currentBookmark = effectiveBookmarks[currentPage];
+  const sortedBookmarks = useMemo(
+    () =>
+      Object.values(effectiveBookmarks).sort((a, b) => a.pageIndex - b.pageIndex),
+    [effectiveBookmarks]
+  );
+
+  // Sync draft note input whenever active page or stored note changes
+  useEffect(() => {
+    setNoteDraft(effectiveBookmarks[currentPage]?.note || '');
+    setNoteSavedFlash(false);
+  }, [currentPage, effectiveBookmarks]);
+
+  const toggleCurrentBookmark = useCallback(() => {
+    const existing = effectiveBookmarks[currentPage];
+    if (existing) {
+      if (existing.note && existing.note.trim().length > 0) {
+        setShowBookmarkPanel(true);
+        window.setTimeout(() => noteInputRef.current?.focus(), 40);
+        return;
+      }
+      const next = { ...effectiveBookmarks };
+      delete next[currentPage];
+      commitPageBookmarks(next);
+    } else {
+      const now = Date.now();
+      commitPageBookmarks({
+        ...effectiveBookmarks,
+        [currentPage]: {
+          pageIndex: currentPage,
+          note: '',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+    }
+  }, [effectiveBookmarks, currentPage, commitPageBookmarks]);
+
+  const saveCurrentNote = useCallback(() => {
+    const trimmed = noteDraft.trim();
+    const existing = effectiveBookmarks[currentPage];
+    const now = Date.now();
+    if (!trimmed && !existing) {
+      return;
+    }
+    commitPageBookmarks({
+      ...effectiveBookmarks,
+      [currentPage]: {
+        pageIndex: currentPage,
+        note: trimmed,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      },
+    });
+    setNoteSavedFlash(true);
+    window.setTimeout(() => setNoteSavedFlash(false), 1600);
+  }, [noteDraft, effectiveBookmarks, currentPage, commitPageBookmarks]);
+
+  const removeBookmarkAt = useCallback(
+    (pageIdx: number) => {
+      if (!effectiveBookmarks[pageIdx]) return;
+      const next = { ...effectiveBookmarks };
+      delete next[pageIdx];
+      commitPageBookmarks(next);
+      if (pageIdx === currentPage) {
+        setNoteDraft('');
+      }
+    },
+    [effectiveBookmarks, commitPageBookmarks, currentPage]
+  );
+
   const goToPage = useCallback(
     (target: number) => {
       const clamped = Math.max(0, Math.min(target, Math.max(0, pages.length - 1)));
@@ -766,7 +867,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     [settings, onUpdateSettings, goNext, goPrev]
   );
 
-  // Keyboard navigation & transform/stitch shortcuts
+  // Keyboard navigation & transform/stitch/bookmark shortcuts
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -774,10 +875,16 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
       ) {
+        if (e.key === 'Escape' && showBookmarkPanel) {
+          setShowBookmarkPanel(false);
+          target.blur();
+        }
         return;
       }
       if (e.key === 'Escape') {
-        if (document.fullscreenElement) {
+        if (showBookmarkPanel) {
+          setShowBookmarkPanel(false);
+        } else if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
         } else {
           onClose();
@@ -806,6 +913,21 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       }
       if (e.key === 's' || e.key === 'S') {
         toggleManualStitch();
+        return;
+      }
+      if (e.key === 'b' || e.key === 'B') {
+        toggleCurrentBookmark();
+        return;
+      }
+      if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        setShowBookmarkPanel((prev) => {
+          const next = !prev;
+          if (next) {
+            window.setTimeout(() => noteInputRef.current?.focus(), 40);
+          }
+          return next;
+        });
         return;
       }
       const keyIsRtl = settings.readingMode !== 'webtoon' && settings.direction === 'rtl';
@@ -838,6 +960,8 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     rotateClockwise,
     rotateCounterClockwise,
     toggleManualStitch,
+    toggleCurrentBookmark,
+    showBookmarkPanel,
   ]);
 
   // Webtoon progress bar MUST progress strictly Left -> Right; Single/Double obeys reading direction
@@ -1293,6 +1417,52 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                   重置
                 </button>
               )}
+            </div>
+
+            {/* Bookmark & Notes Quick Controls */}
+            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14192A] px-1 py-1">
+              <button
+                type="button"
+                onClick={toggleCurrentBookmark}
+                title={
+                  currentBookmark
+                    ? currentBookmark.note
+                      ? '查看/编辑当前页书签与笔记 (快捷键 B)'
+                      : '取消当前页书签 (快捷键 B)'
+                    : '为当前页添加书签 (快捷键 B)'
+                }
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs font-medium ${
+                  currentBookmark
+                    ? 'bg-amber-500/25 text-amber-300'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {currentBookmark ? (
+                  <BookmarkCheck className="h-3.5 w-3.5 fill-amber-400/30" />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBookmarkPanel((v) => !v);
+                }}
+                title="打开当前页笔记与书签列表 (快捷键 N)"
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                  showBookmarkPanel
+                    ? 'bg-[#5B46F6] text-white'
+                    : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <NotebookPen className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">笔记</span>
+                {sortedBookmarks.length > 0 && (
+                  <span className="rounded bg-amber-500/25 px-1 font-mono-tabular text-[10px] text-amber-200">
+                    {sortedBookmarks.length}
+                  </span>
+                )}
+              </button>
             </div>
 
             <button
@@ -1883,24 +2053,203 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         )}
       </div>
 
+      {/* Bookmarks & Page Notes Side Drawer */}
+      {showBookmarkPanel && (
+        <aside
+          onClick={(e) => e.stopPropagation()}
+          className="fixed right-3 top-16 bottom-16 z-40 flex w-80 sm:w-96 flex-col overflow-hidden rounded-xl border border-[#28314A] bg-[#101422]/95 backdrop-blur-xl shadow-2xl"
+        >
+          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <NotebookPen className="h-4 w-4 text-amber-300" />
+              <span className="text-sm font-semibold text-white">书签与页内笔记</span>
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono-tabular text-[11px] text-slate-300">
+                {sortedBookmarks.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBookmarkPanel(false)}
+              className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+              title="关闭 (Esc)"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Current Page Editor */}
+          <div className="border-b border-white/10 bg-[#151A2B]/80 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-mono-tabular text-xs font-semibold text-indigo-200">
+                当前页：P{currentPage + 1}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentBookmark) {
+                    removeBookmarkAt(currentPage);
+                  } else {
+                    toggleCurrentBookmark();
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium ${
+                  currentBookmark
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                    : 'bg-[#1F263D] text-slate-200 hover:bg-[#2A3352]'
+                }`}
+              >
+                {currentBookmark ? (
+                  <>
+                    <BookmarkCheck className="h-3.5 w-3.5" />
+                    已加书签
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="h-3.5 w-3.5" />
+                    添加书签 (B)
+                  </>
+                )}
+              </button>
+            </div>
+
+            <textarea
+              ref={noteInputRef}
+              rows={3}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  saveCurrentNote();
+                }
+              }}
+              placeholder={`为第 ${currentPage + 1} 页添加笔记、台词摘录或吐槽… (Ctrl+Enter 保存)`}
+              className="w-full resize-none rounded-lg border border-white/10 bg-[#0B0E18] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-[#5B46F6] focus:outline-none"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              {currentBookmark ? (
+                <button
+                  type="button"
+                  onClick={() => removeBookmarkAt(currentPage)}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/15"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  删除本页书签
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">保存笔记将自动标记此页</span>
+              )}
+              <button
+                type="button"
+                onClick={saveCurrentNote}
+                disabled={!noteDraft.trim() && !currentBookmark}
+                className="inline-flex items-center gap-1 rounded-md bg-[#5B46F6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#6D59FF] disabled:opacity-40"
+              >
+                {noteSavedFlash ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    已保存
+                  </>
+                ) : (
+                  '保存笔记'
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* All Bookmarks & Notes List */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-2">
+            {sortedBookmarks.length === 0 ? (
+              <div className="flex h-36 flex-col items-center justify-center text-center text-xs text-slate-500 space-y-1">
+                <Bookmark className="h-6 w-6 text-slate-600" />
+                <p>暂无书签或笔记</p>
+                <p className="text-[11px]">按 B 快速标记当前页，或按 N 记录笔记</p>
+              </div>
+            ) : (
+              sortedBookmarks.map((bm) => {
+                const isActive = bm.pageIndex === currentPage;
+                return (
+                  <div
+                    key={bm.pageIndex}
+                    onClick={() => goToPage(bm.pageIndex)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        goToPage(bm.pageIndex);
+                      }
+                    }}
+                    className={`group rounded-lg border p-2.5 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'border-[#5B46F6] bg-[#5B46F6]/15'
+                        : 'border-white/10 bg-[#151A2A]/70 hover:border-white/25 hover:bg-[#1B2236]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <BookmarkCheck className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                        <span className="font-mono-tabular text-xs font-semibold text-white">
+                          P{bm.pageIndex + 1}
+                        </span>
+                        {isActive && (
+                          <span className="rounded bg-[#5B46F6]/30 px-1.5 py-0.5 text-[10px] text-indigo-200">
+                            当前页
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeBookmarkAt(bm.pageIndex);
+                        }}
+                        title="删除"
+                        className="rounded p-1 text-slate-500 opacity-70 hover:bg-rose-500/20 hover:text-rose-300 group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                    {bm.note && bm.note.trim().length > 0 ? (
+                      <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-300">
+                        {bm.note}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] italic text-slate-500">仅书签标记（点击跳转）</p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
+
       {/* Optional Page Directory Strip */}
       {showHud && showThumbs && pages.length > 0 && (
         <div className="z-30 border-t border-white/10 bg-[#0B0E18]/95 px-4 py-2.5">
           <div className={`flex gap-2 overflow-x-auto pb-1 ${barIsRtl ? 'flex-row-reverse' : ''}`}>
             {pages.map((p) => {
               const active = p.index === currentPage;
+              const hasBm = Boolean(effectiveBookmarks[p.index]);
               return (
                 <button
                   key={p.index}
                   type="button"
                   onClick={() => goToPage(p.index)}
-                  className={`shrink-0 rounded-md border px-2.5 py-1.5 font-mono-tabular text-xs transition-colors ${
+                  className={`relative shrink-0 rounded-md border px-2.5 py-1.5 font-mono-tabular text-xs transition-colors ${
                     active
                       ? 'border-[#5B46F6] bg-[#5B46F6] text-white'
+                      : hasBm
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:border-amber-300'
                       : 'border-white/10 bg-[#151A2A] text-slate-300 hover:border-white/30'
                   }`}
                 >
                   P{p.index + 1}
+                  {hasBm && (
+                    <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-300 align-middle" />
+                  )}
                 </button>
               );
             })}
@@ -1962,6 +2311,23 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                 style={{ width: `${Math.max(2, progressPct)}%` }}
               />
             </div>
+            {/* Bookmark tick markers on progress bar */}
+            {totalCount > 1 &&
+              sortedBookmarks.map((bm) => {
+                const bmPct = Math.min(100, Math.max(0, (bm.pageIndex / (totalCount - 1)) * 100));
+                return (
+                  <span
+                    key={`bm-dot-${bm.pageIndex}`}
+                    title={`书签 P${bm.pageIndex + 1}${bm.note ? `: ${bm.note}` : ''}`}
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-1 -translate-y-1/2 rounded-full bg-amber-300/90"
+                    style={
+                      barIsRtl
+                        ? { right: `calc(${bmPct}% - 2px)` }
+                        : { left: `calc(${bmPct}% - 2px)` }
+                    }
+                  />
+                );
+              })}
             <div
               className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full border-2 border-white bg-[#6C56FF] shadow"
               style={

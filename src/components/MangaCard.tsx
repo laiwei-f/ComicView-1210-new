@@ -109,8 +109,7 @@ export const MangaCard: React.FC<MangaCardProps> = ({
             />
           ) : (
             <div className="manga-cover-breathe flex h-full w-full flex-col items-center justify-center p-1.5 text-center transition-transform duration-300">
-              <span className="font-mono-tabular text-[10px] text-white/75">{item.code}</span>
-              <span className="mt-1 line-clamp-2 text-[10px] font-semibold text-white/90">{item.author}</span>
+              <span className="line-clamp-2 text-[10px] font-semibold text-white/90">{item.author}</span>
             </div>
           )}
           {isCompleted && (
@@ -132,10 +131,6 @@ export const MangaCard: React.FC<MangaCardProps> = ({
 
         <div className="min-w-0 flex-1">
           <div style={{ color: 'var(--app-text-muted)' }} className="flex flex-wrap items-center gap-2 text-xs">
-            <span style={{ color: 'var(--app-text-secondary)' }} className="font-mono-tabular">
-              {item.code}
-            </span>
-            <span aria-hidden="true">·</span>
             <span className="font-mono-tabular">{item.pageCount}P</span>
             <span aria-hidden="true">·</span>
             <span>{item.language}</span>
@@ -231,8 +226,8 @@ export const MangaCard: React.FC<MangaCardProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          <div className="text-right">
-            <div className="flex items-center justify-end gap-1 text-xs font-medium text-amber-500 font-mono-tabular">
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 text-xs font-medium text-amber-500 font-mono-tabular">
               <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
               {item.rating.toFixed(2)}
             </div>
@@ -242,10 +237,15 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 e.stopPropagation();
                 onToggleFavorite(item.id);
               }}
-              className="mt-1 -mr-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-rose-500 hover:text-rose-400 font-mono-tabular"
+              aria-label={item.isFavorite ? '取消收藏' : '收藏'}
+              title={item.isFavorite ? '取消收藏' : '收藏'}
+              className={`inline-flex items-center justify-center rounded-lg p-1.5 transition-colors ${
+                item.isFavorite
+                  ? 'text-rose-500 hover:text-rose-400'
+                  : 'text-slate-400 hover:text-rose-500'
+              }`}
             >
-              <Heart className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
-              {item.likes.toLocaleString()}
+              <Heart className={`h-4 w-4 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
             </button>
           </div>
 
@@ -371,9 +371,6 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 <Check className="h-3.5 w-3.5" />
               </span>
             )}
-            <span className="rounded-md bg-black/55 backdrop-blur-sm border border-white/10 px-2 py-0.5 font-mono-tabular text-[11px] font-medium text-slate-200">
-              {item.code}
-            </span>
           </div>
 
           <div className="flex items-center gap-1">
@@ -558,11 +555,15 @@ export const MangaCard: React.FC<MangaCardProps> = ({
                 e.stopPropagation();
                 onToggleFavorite(item.id);
               }}
-              className="-mr-1.5 inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono-tabular text-rose-500 hover:text-rose-400 transition-colors"
-              title="点击收藏/点赞"
+              aria-label={item.isFavorite ? '取消收藏' : '收藏'}
+              title={item.isFavorite ? '取消收藏' : '收藏'}
+              className={`-mr-1 inline-flex shrink-0 items-center justify-center rounded-md p-1 transition-colors ${
+                item.isFavorite
+                  ? 'text-rose-500 hover:text-rose-400'
+                  : 'text-slate-400 hover:text-rose-500'
+              }`}
             >
-              <Heart className={`h-3 w-3 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
-              {item.likes.toLocaleString()}
+              <Heart className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
             </button>
           </div>
         </div>
