@@ -15,7 +15,6 @@ import {
   Folder,
   FolderPlus,
   FolderTree,
-  Layers,
   LayoutGrid,
   List,
   Moon,
@@ -1367,8 +1366,11 @@ export default function App() {
           {/* Brand + Nav */}
           <div className="flex items-center gap-8 min-w-0">
             <div className="flex items-center gap-3 shrink-0">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#6F58FF] to-[#4F39E8] shadow-md shadow-[#5B46F6]/25">
-                <Layers className="h-5 w-5 text-white" />
+              <div
+                style={{ backgroundColor: theme.elevatedBg, borderColor: theme.borderColor }}
+                className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl border shadow-md shadow-[#5B46F6]/15"
+              >
+                <img src="/favicon.png" alt="MangaFilterPro" className="h-full w-full object-cover" />
               </div>
               <div>
                 <div style={{ color: theme.textPrimary }} className="text-[17px] font-bold tracking-tight leading-tight whitespace-nowrap">
